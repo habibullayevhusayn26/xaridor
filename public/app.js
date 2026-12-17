@@ -15,11 +15,21 @@ const store = {
 
 async function api(url, opts = {}) {
   const token = store.get("token", null);
-  const r = await fetch("/api" + url, {
-    method: opts.method || "GET",
-    headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
-    body: opts.body ? JSON.stringify(opts.body) : undefined
-  });
+  const method = opts.method || "GET";
+  let r;
+  // Server qayta ishga tushayotgan bo'lsa, faqat o'qish so'rovlari takrorlanadi (buyurtma ikki marta ketmasin)
+  for (let attempt = 0; ; attempt++) {
+    const last = method !== "GET" || attempt === 3;
+    try {
+      r = await fetch("/api" + url, {
+        method,
+        headers: { "Content-Type": "application/json", ...(token ? { Authorization: "Bearer " + token } : {}) },
+        body: opts.body ? JSON.stringify(opts.body) : undefined
+      });
+      if (last || ![502, 503, 504].includes(r.status)) break;
+    } catch (error) { if (last) throw error; }
+    await new Promise(resolve => setTimeout(resolve, 1000 * 2 ** attempt));
+  }
   let data = {};
   try { data = await r.json(); } catch {}
   if (!r.ok) { const e = new Error(data.error || "Xatolik yuz berdi."); e.status = r.status; e.restart = !!data.restart; throw e; }
@@ -897,17 +907,20 @@ async function loadProducts() {
   } catch { toast("Server bilan aloqa yo'q"); }
   renderGrid();
 }
-async function boot() {
-  renderStatic(); updateBadges();
+async function loadHero() {
   try {
     const slides = await api("/slides");
     SLIDES = slides;
   } catch { toast("Slaydlarni yuklab bo'lmadi"); }
   renderHero();
+}
+async function loadSavedPromo() {
   if (state.promo) {
     try { state.promoInfo = await api("/promos/" + encodeURIComponent(state.promo)); }
     catch { state.promo = ""; state.promoInfo = null; persist(); toast("Saqlangan promokod endi amal qilmaydi"); }
   }
+}
+async function loadUserSession() {
   if (store.get("token", null)) {
     try {
       state.user = await api("/me");
@@ -917,8 +930,11 @@ async function boot() {
     } catch (e) { if (e.status === 401 || e.status === 403) logout(); }
     updateBadges();
   }
-  await loadSellerSession();
-  await loadProducts();
+}
+async function boot() {
+  renderStatic(); updateBadges();
+  // Bir-birini kutmaydi: mahsulotlar boshqa so'rovlar tugashini kutmasdan chiqadi
+  await Promise.all([loadProducts(), loadHero(), loadSavedPromo(), loadUserSession(), loadSellerSession()]);
   const productId = Number(new URLSearchParams(location.search).get("product"));
   if (Number.isSafeInteger(productId) && byId(productId)) {
     state.cat = null;
@@ -927,6 +943,6 @@ async function boot() {
     renderGrid();
     openProduct(productId);
   }
-  setInterval(() => refreshMessages(true), 60000);
+  setInterval(() => { if (!document.hidden) refreshMessages(true); }, 60000);
 }
 boot();

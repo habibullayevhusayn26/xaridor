@@ -41,6 +41,7 @@ td select{padding:6px 8px;border:1.5px solid var(--line);border-radius:8px}
 <div class="modal" id="modal" hidden><div class="box" id="modalBox"></div></div>
 <div class="toast" id="toast" hidden></div>
 <script src="icons.js"></script>
+<script src="image-upload.js"></script>
 <script>
 const $ = s => document.querySelector(s);
 const fmt = n => new Intl.NumberFormat("uz-UZ").format(Math.round(n)).replace(/,/g, " ") + " so'm";
@@ -198,12 +199,7 @@ function slideForm(slide = {}) {
     delete data.imageFile;
     try {
       const file = form.imageFile.files[0];
-      if (file) data.image = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(new Error("Rasmni o'qib bo'lmadi."));
-        reader.readAsDataURL(file);
-      });
+      if (file) data.image = await prepareImage(file, 1600);
       data.removeImage = !!form.removeImage?.checked;
       await api(slide.id ? "/admin/slides/" + encodeURIComponent(slide.id) : "/admin/slides", {
         method: slide.id ? "PUT" : "POST", body: data
@@ -500,12 +496,7 @@ function productForm(p = {}) {
     delete f.imageFile;
     try {
       const file = form.imageFile.files[0];
-      if (file) f.image = await new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(reader.result);
-        reader.onerror = () => reject(new Error("Rasmni o'qib bo'lmadi."));
-        reader.readAsDataURL(file);
-      });
+      if (file) f.image = await prepareImage(file, 1000);
       f.removeImage = !!e.target.removeImage?.checked;
       await api(p.id ? "/admin/products/" + p.id : "/admin/products", { method: p.id ? "PUT" : "POST", body: f });
       $("#modal").hidden = true; toast("Saqlandi"); render();

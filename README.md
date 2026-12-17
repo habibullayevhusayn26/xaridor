@@ -37,7 +37,12 @@ Google akkaunt emailni o'zi tekshiradi; sayt Google parolini so'ramaydi va tasdi
    `GOOGLE_CLIENT_ID` ni yaratilgan OAuth Web Client ID bilan to'ldiring.
 4. Baza Atlas da turgani uchun Render da disk kerak emas.
 5. Bepul tarifda sayt 15 daqiqa so'rovsiz qolsa uxlaydi. UptimeRobot / cron-job.org dan
-   `https://SAYT.onrender.com/api/health` manziliga har 10 daqiqada so'rov yuboring.
+   `https://SAYT.onrender.com/api/health` manziliga har 5 daqiqada GET so'rov yuboring (bitta so'rov o'tib ketsa ham sayt uxlamaydi).
+   Sayt va baza ishlayotgan bo'lsa `200 {"ok":true}`, baza ishlamasa `503` qaytadi, shuning uchun cron xizmatida xato haqida bildirishnomani yoqing.
+6. Render > *Settings* > *Health Check Path* ga `/api/health` yozing: yangi versiya tayyor bo'lgachgina ishga tushadi.
+7. Bepul tarifda oyiga jami 750 soat beriladi va u workspace'dagi barcha bepul servislarga umumiy. Bitta sayt doim uyg'oq tursa
+   oyiga 744 soatgacha sarflaydi, shuning uchun shu workspace'da boshqa bepul servisni doimiy ishlatmang.
+8. Rasmlar yuklashdan oldin brauzerda kichraytiriladi (mahsulot 1000px, slayd 1600px) va xaridor brauzerida saqlanadi.
 
 ## 4. Telegram
 - Xaridorlar `/start` bilan mahsulotlar katalogi, nom bo'yicha qidiruv va yordam menyusini oladi. Katalog va qidiruv natijalari raqamlangan inline tugmalar bilan ko'rsatiladi; mahsulot tanlanganda tafsiloti chiqadi va "Saytda sotib olish" aniq mahsulot sahifasini ochadi. Sayt manzili `.env` dagi ixtiyoriy `PUBLIC_SITE_URL` dan, Render'da esa `RENDER_EXTERNAL_URL` dan olinadi. Xaridor menyusida admin yoki sotuvchi amallari ko'rsatilmaydi.

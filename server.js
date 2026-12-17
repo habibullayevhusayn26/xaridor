@@ -1,8 +1,10 @@
 "use strict";
 const fs = require("fs");
 const path = require("path");
+const net = require("net");
 const crypto = require("crypto");
 const express = require("express");
+const compression = require("compression");
 const { MongoClient, ObjectId } = require("mongodb");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
@@ -483,6 +485,67 @@ async function highestPromoUserUses(code) {
   return Math.max(orderUses[0]?.count || 0, reservedUses[0]?.maxUses || 0);
 }
 
+// Rasm havolasidagi ?v= rasm almashganda o'zgaradi, shuning uchun brauzer uni uzoq saqlashi mumkin
+const imageVersion = data => crypto.createHash("sha256").update(data).digest("hex").slice(0, 16);
+const imageUrl = (kind, id, image) =>
+  image ? `/api/${kind}/${id}/image${image.v ? `?v=${image.v}` : ""}` : null;
+const IMAGE_CACHE_MAX_BYTES = 48 * 1024 * 1024; // Render bepul tarifida jami 512 MB xotira bor
+const imageCache = new Map();
+const imageLoads = new Map();
+let imageCacheBytes = 0;
+function cachedImage(key) {
+  const entry = imageCache.get(key);
+  if (entry) { imageCache.delete(key); imageCache.set(key, entry); }
+  return entry;
+}
+function rememberImage(key, entry) {
+  if (imageCache.has(key)) return;
+  imageCache.set(key, entry);
+  imageCacheBytes += entry.body.length;
+  for (const [oldKey, old] of imageCache) {
+    if (imageCacheBytes <= IMAGE_CACHE_MAX_BYTES) break;
+    imageCache.delete(oldKey);
+    imageCacheBytes -= old.body.length;
+  }
+}
+async function loadImage(collection, kind, id) {
+  const doc = await collection.findOne({ _id: id }, { projection: { image: 1 } });
+  if (!doc?.image?.data) return null;
+  const { contentType, data } = doc.image;
+  const v = doc.image.v || imageVersion(data);
+  if (!doc.image.v)
+    await collection.updateOne({ _id: id, "image.data": { $exists: true }, "image.v": { $exists: false } }, { $set: { "image.v": v } });
+  const entry = { contentType, v, body: Buffer.from(data, "base64") };
+  rememberImage(`${kind}:${id}:${v}`, entry);
+  return entry;
+}
+async function sendImage(req, res, collection, kind, id) {
+  const requested = typeof req.query.v === "string" ? req.query.v : "";
+  let entry = requested ? cachedImage(`${kind}:${id}:${requested}`) : null;
+  if (!entry) {
+    const doc = await collection.findOne({ _id: id }, { projection: { "image.v": 1 } });
+    if (!doc?.image) return res.status(404).end();
+    entry = doc.image.v ? cachedImage(`${kind}:${id}:${doc.image.v}`) : null;
+    if (!entry) {
+      // Bir vaqtda kelgan bir xil so'rovlar rasmni bazadan bir marta o'qiydi
+      const loadKey = `${kind}:${id}`;
+      let load = imageLoads.get(loadKey);
+      if (!load) {
+        load = loadImage(collection, kind, id).finally(() => imageLoads.delete(loadKey));
+        imageLoads.set(loadKey, load);
+      }
+      entry = await load;
+      if (!entry) return res.status(404).end();
+    }
+  }
+  res.set({
+    "Content-Type": entry.contentType,
+    ETag: `"${entry.v}"`,
+    "Cache-Control": requested === entry.v ? "public, max-age=31536000, immutable" : "no-cache"
+  });
+  res.send(entry.body);
+}
+
 function readSlideImage(value) {
   if (typeof value !== "string") throw new Error("Slayd rasmi noto'g'ri.");
   const match = value.match(/^data:(image\/(?:jpeg|png|webp));base64,([A-Za-z0-9+/]+={0,2})$/);
@@ -496,7 +559,7 @@ function readSlideImage(value) {
       ? data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
       : data.toString("ascii", 0, 4) === "RIFF" && data.toString("ascii", 8, 12) === "WEBP";
   if (!validSignature) throw new Error("Rasm faylining formati noto'g'ri.");
-  return { contentType: match[1], data: match[2] };
+  return { contentType: match[1], data: match[2], v: imageVersion(match[2]) };
 }
 
 function makeUserCode() {
@@ -2062,12 +2125,17 @@ async function handleTelegramUpdate(update) {
     result ? result.replyMarkup : telegramKeyboard);
 }
 
+let stopping = false;
+let telegramBusy = false;
 async function pollTelegram() {
   let offset = 0;
-  while (true) {
+  while (!stopping) {
     try {
+      if (!telegramBotUsername) await connectTelegram();
       const { result } = await tgCall("getUpdates", { offset, timeout: 25, allowed_updates: ["message", "callback_query"] }, 35000);
       for (const update of result) {
+        if (stopping) break;
+        telegramBusy = true;
         offset = update.update_id + 1;
         try { await handleTelegramUpdate(update); }
         catch (e) {
@@ -2078,7 +2146,12 @@ async function pollTelegram() {
           }).catch(error => console.warn("Telegram tugmasiga javob yuborilmadi:", error.message));
         }
       }
+      // Server to'xtayotgan bo'lsa, bajarilgan buyruq qayta kelmasligi uchun Telegramga tasdiqlab qo'yiladi
+      if (stopping && telegramBusy) await tgCall("getUpdates", { offset, limit: 1, timeout: 0 }, 3000);
+      telegramBusy = false;
     } catch (e) {
+      telegramBusy = false;
+      if (stopping) return;
       console.warn("Telegram bot buyruqlarini tekshirib bo'lmadi:", e.message);
       await new Promise(resolve => setTimeout(resolve, 5000));
     }
@@ -2241,7 +2314,7 @@ async function runProductSearch(query, { suggestionsOnly = false } = {}) {
   };
 }
 const productOut = p => ({ id: p._id, name: p.name, cat: p.cat, price: p.price, old: p.old, rating: p.rating,
-  sold: p.sold, tags: p.tags || [], icon: p.icon, color: p.color, image: p.image ? `/api/products/${p._id}/image` : null,
+  sold: p.sold, tags: p.tags || [], icon: p.icon, color: p.color, image: imageUrl("products", p._id, p.image),
   desc: p.descr, stock: p.stock, active: !!p.active, sellerStoreName: p.sellerStoreName || null });
 async function publicProductListOut(list) {
   const sellerIds = [...new Map(list.filter(product => product.sellerId && !product.sellerStoreName)
@@ -2274,7 +2347,7 @@ function readProductImage(value) {
       ? data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
       : data.toString("ascii", 0, 4) === "RIFF" && data.toString("ascii", 8, 12) === "WEBP";
   if (!validSignature) throw new Error("Rasm faylining formati noto'g'ri.");
-  return { contentType: match[1], data: match[2] };
+  return { contentType: match[1], data: match[2], v: imageVersion(match[2]) };
 }
 
 function auth(required = true) {
@@ -2314,6 +2387,12 @@ const sellerOnly = (req, res, next) =>
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1); // Render/Railway orqasida haqiqiy IP ni ko'rish uchun
+// Render oldida Cloudflare turadi: req.ip uning manzili bo'lib qolsa, hamma xaridor bitta limitga tushib qoladi
+const clientIp = req => {
+  const ip = process.env.RENDER ? String(req.headers["cf-connecting-ip"] || "").trim() : "";
+  return net.isIP(ip) ? ip : req.ip;
+};
+app.use(compression());
 // Katta so'rov (rasm) faqat admin/sotuvchi routerlarida, token tekshirilgandan keyin o'qiladi
 const smallJson = express.json({ limit: "100kb" });
 const imageJson = express.json({ limit: "7mb" });
@@ -2323,20 +2402,20 @@ app.use((req, res, next) => {
   res.set({ "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" });
   next();
 });
-const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false,
+const authLimiter = rateLimit({ windowMs: 15 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIp,
   message: { error: "Juda ko'p urinish. 15 daqiqadan keyin qayta urinib ko'ring." } });
-const sellerAuthLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false,
+const sellerAuthLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 10, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIp,
   message: { error: "Juda ko'p urinish. Bir soatdan keyin qayta urinib ko'ring." } });
-const orderLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false,
+const orderLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 30, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIp,
   message: { error: "Juda ko'p buyurtma. Keyinroq urinib ko'ring." } });
-const productSearchLimiter = rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: true, legacyHeaders: false,
+const productSearchLimiter = rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIp,
   message: { error: "Qidiruv so'rovlari limiti tugadi. Birozdan keyin qayta urinib ko'ring." } });
 
 const isImagePath = req => /^\/(?:products|slides)\/[^/]+\/image\/?$/i.test(req.path);
-const apiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 600, standardHeaders: true, legacyHeaders: false,
+const apiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 600, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIp,
   skip: req => req.path === "/health" || isImagePath(req),
   message: { error: "Juda ko'p so'rov. Bir daqiqadan keyin qayta urinib ko'ring." } });
-const imageLimiter = rateLimit({ windowMs: 60 * 1000, limit: 1200, standardHeaders: true, legacyHeaders: false,
+const imageLimiter = rateLimit({ windowMs: 60 * 1000, limit: 1200, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIp,
   skip: req => !isImagePath(req),
   message: { error: "Juda ko'p so'rov. Bir daqiqadan keyin qayta urinib ko'ring." } });
 app.use("/api", apiLimiter, imageLimiter, (req, res, next) => {
@@ -2347,20 +2426,31 @@ app.use("/api", apiLimiter, imageLimiter, (req, res, next) => {
 });
 
 // ---- Ochiq API ----
-app.get("/api/health", (req, res) => res.json({ ok: true }));
+// Cron (cron-job.org, UptimeRobot) shu manzilni chaqirib saytni uyg'oq saqlaydi; baza ishlamasa 503 qaytadi
+let healthCheck = null;
+function databaseHealthy() {
+  if (healthCheck && healthCheck.expiresAt > Date.now()) return healthCheck.promise;
+  const promise = Promise.race([
+    db.command({ ping: 1 }).then(() => true, () => false),
+    new Promise(resolve => setTimeout(() => resolve(false), 5000).unref())
+  ]);
+  healthCheck = { promise, expiresAt: Date.now() + 10000 };
+  return promise;
+}
+app.get("/api/health", ah(async (req, res) => {
+  const ok = !stopping && await databaseHealthy();
+  res.set("Cache-Control", "no-store").status(ok ? 200 : 503).json({ ok });
+}));
 app.get("/api/categories", (req, res) => res.json(CATEGORIES));
 app.get("/api/slides", ah(async (req, res) =>
-  res.json((await slides.find().sort({ created: 1, _id: 1 }).toArray()).map(s => ({
+  res.json((await slides.find({}, { projection: { "image.data": 0 } }).sort({ created: 1, _id: 1 }).toArray()).map(s => ({
     id: String(s._id), title: s.title, description: s.description, category: s.category || null,
     icon: s.icon || "sparkles", bg: s.bg || "linear-gradient(120deg,#F2A900,#17807A)",
-    image: s.image ? `/api/slides/${s._id}/image` : null
+    image: imageUrl("slides", s._id, s.image)
   })))));
 app.get("/api/slides/:id/image", ah(async (req, res) => {
   if (!ObjectId.isValid(req.params.id)) return res.status(404).end();
-  const slide = await slides.findOne({ _id: new ObjectId(req.params.id) }, { projection: { image: 1 } });
-  if (!slide?.image) return res.status(404).end();
-  res.set({ "Content-Type": slide.image.contentType, "Cache-Control": "no-cache" });
-  res.send(Buffer.from(slide.image.data, "base64"));
+  await sendImage(req, res, slides, "slides", new ObjectId(req.params.id));
 }));
 app.get("/api/promos/:code", ah(async (req, res) => {
   const code = String(req.params.code || "").trim().toUpperCase();
@@ -2472,10 +2562,7 @@ app.post("/api/products/:id/reviews", auth(), ah(async (req, res) => {
 app.get("/api/products/:id/image", ah(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isSafeInteger(id)) return res.status(404).end();
-  const p = await products.findOne({ _id: id }, { projection: { image: 1 } });
-  if (!p || !p.image) return res.status(404).end();
-  res.set({ "Content-Type": p.image.contentType, "Cache-Control": "no-cache" });
-  res.send(Buffer.from(p.image.data, "base64"));
+  await sendImage(req, res, products, "products", id);
 }));
 
 app.get("/api/seller/google-config", (req, res) => {
@@ -2878,9 +2965,9 @@ admin.delete("/reviews/:id", ah(async (req, res) => {
 }));
 
 admin.get("/slides", ah(async (req, res) =>
-  res.json((await slides.find().sort({ created: 1, _id: 1 }).toArray()).map(s => ({
+  res.json((await slides.find({}, { projection: { "image.data": 0 } }).sort({ created: 1, _id: 1 }).toArray()).map(s => ({
     id: String(s._id), title: s.title, description: s.description, category: s.category || "",
-    image: s.image ? `/api/slides/${s._id}/image` : null
+    image: imageUrl("slides", s._id, s.image)
   })))));
 
 admin.post("/slides", ah(async (req, res) => {
@@ -3175,8 +3262,7 @@ app.use((err, req, res, next) => {
 });
 
 // ---- Ishga tushirish ----
-async function main() {
-  // 1) Telegram tokenini tekshirish
+async function connectTelegram() {
   try {
     const me = await tgCall("getMe");
     telegramBotUsername = me.result.username;
@@ -3188,9 +3274,29 @@ async function main() {
     }
     console.warn("[!] Telegram bilan hozircha bog'lanib bo'lmadi:", e.message);
   }
+}
+
+// Render yangi versiyani chiqarganda yoki saytni uxlatganda SIGTERM yuboradi: boshlangan ishlar tugatiladi
+async function shutdown(server, client) {
+  if (stopping) return;
+  stopping = true;
+  console.log("Server to'xtatilmoqda...");
+  const deadline = Date.now() + 20000;
+  const closed = new Promise(resolve => server.close(resolve));
+  server.closeIdleConnections?.();
+  await Promise.race([closed, new Promise(resolve => setTimeout(resolve, 10000))]);
+  while ((sending.size || telegramBusy) && Date.now() < deadline)
+    await new Promise(resolve => setTimeout(resolve, 100));
+  await client.close().catch(error => console.warn("MongoDB ulanishi yopilmadi:", error.message));
+  process.exit(0);
+}
+
+async function main() {
+  // 1) Telegram tokenini tekshirish (sayt ochilishini kutdirmaydi)
+  const telegramReady = connectTelegram();
 
   // 2) MongoDB
-  const client = new MongoClient(env("MONGODB_URI"), { serverSelectionTimeoutMS: 15000 });
+  const client = new MongoClient(env("MONGODB_URI"), { serverSelectionTimeoutMS: 15000, maxPoolSize: 10 });
   try { await client.connect(); }
   catch (e) {
     console.error("[XATO] MongoDB ga ulanib bo'lmadi:", e.message);
@@ -3205,28 +3311,30 @@ async function main() {
   messageCampaigns = db.collection("messageCampaigns");
   searchQueries = db.collection("searchQueries");
   searchCache = db.collection("searchCache");
-  await users.createIndex({ phone: 1 }, { unique: true });
-  await sellers.createIndex({ email: 1 }, { unique: true });
-  await sellers.createIndex({ phone: 1 }, { unique: true });
-  await sellers.createIndex({ telegramChatId: 1 }, { unique: true, sparse: true });
-  await sellers.createIndex({ telegramLinkTokenHash: 1 }, { unique: true, sparse: true });
-  await sellers.createIndex({ status: 1, created: 1 });
-  await migrateUserCodes();
-  await orders.createIndex({ userId: 1, created: -1 });
-  await orders.createIndex({ tgSent: 1, created: 1 });
-  await products.createIndex({ active: 1, sold: -1 });
-  await searchQueries.createIndex({ normalized: 1, day: 1 }, { unique: true });
-  await searchQueries.createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 });
-  await searchCache.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 });
-  await slides.createIndex({ created: 1 });
-  await promos.createIndex({ code: 1 }, { unique: true });
-  await promoUses.createIndex({ code: 1, uses: -1 });
-  await messages.createIndex({ userId: 1, created: -1 });
-  await messages.createIndex({ userId: 1, readAt: 1 });
-  await reviews.createIndex({ productId: 1, userId: 1 }, { unique: true });
-  await reviews.createIndex({ status: 1, created: 1 });
-  await messageCampaigns.createIndex({ created: -1 });
-  await messages.createIndex({ campaignId: 1, readAt: 1 });
+  await Promise.all([
+    users.createIndex({ phone: 1 }, { unique: true }),
+    sellers.createIndex({ email: 1 }, { unique: true }),
+    sellers.createIndex({ phone: 1 }, { unique: true }),
+    sellers.createIndex({ telegramChatId: 1 }, { unique: true, sparse: true }),
+    sellers.createIndex({ telegramLinkTokenHash: 1 }, { unique: true, sparse: true }),
+    sellers.createIndex({ status: 1, created: 1 }),
+    orders.createIndex({ userId: 1, created: -1 }),
+    orders.createIndex({ tgSent: 1, created: 1 }),
+    products.createIndex({ active: 1, sold: -1 }),
+    searchQueries.createIndex({ normalized: 1, day: 1 }, { unique: true }),
+    searchQueries.createIndex({ expireAt: 1 }, { expireAfterSeconds: 0 }),
+    searchCache.createIndex({ expiresAt: 1 }, { expireAfterSeconds: 0 }),
+    slides.createIndex({ created: 1 }),
+    promos.createIndex({ code: 1 }, { unique: true }),
+    promoUses.createIndex({ code: 1, uses: -1 }),
+    messages.createIndex({ userId: 1, created: -1 }),
+    messages.createIndex({ userId: 1, readAt: 1 }),
+    reviews.createIndex({ productId: 1, userId: 1 }, { unique: true }),
+    reviews.createIndex({ status: 1, created: 1 }),
+    messageCampaigns.createIndex({ created: -1 }),
+    messages.createIndex({ campaignId: 1, readAt: 1 }),
+    migrateUserCodes()
+  ]);
 
   const slideSeed = await counters.updateOne(
     { _id: "slide-seed-v1" }, { $setOnInsert: { created: new Date() } }, { upsert: true }
@@ -3272,8 +3380,12 @@ async function main() {
   setInterval(flushTelegram, 60 * 1000).unref();
   flushSellerApplications();
   setInterval(flushSellerApplications, 60 * 1000).unref();
-  pollTelegram();
+  telegramReady.then(pollTelegram);
 
-  app.listen(PORT, () => console.log(`Xaridor ishlayapti: http://localhost:${PORT}  (admin: /admin.html)`));
+  const server = app.listen(PORT, () => console.log(`Xaridor ishlayapti: http://localhost:${PORT}  (admin: /admin.html)`));
+  // Render proksisi ulanishlarni qayta ishlatadi; qisqa muddat tasodifiy 502 xatolarini keltirib chiqaradi
+  server.keepAliveTimeout = 120000;
+  server.headersTimeout = 125000;
+  for (const signal of ["SIGTERM", "SIGINT"]) process.on(signal, () => shutdown(server, client));
 }
 main().catch(e => { console.error(e); process.exit(1); });

@@ -387,15 +387,6 @@ function showImagePreview(event) {
   preview.hidden = false;
 }
 
-async function fileAsDataUrl(file) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(reader.result);
-    reader.onerror = () => reject(new Error("Rasmni o'qib bo'lmadi."));
-    reader.readAsDataURL(file);
-  });
-}
-
 async function saveProduct(event) {
   event.preventDefault();
   const form = event.target;
@@ -413,7 +404,7 @@ async function saveProduct(event) {
   delete data.imageFile;
   try {
     const file = form.elements.imageFile.files[0];
-    if (file) data.image = await fileAsDataUrl(file);
+    if (file) data.image = await prepareImage(file, 1000);
     const url = currentProduct ? `/seller/products/${currentProduct.id}` : "/seller/products";
     await api(url, { method: currentProduct ? "PUT" : "POST", body: data });
     resetProductForm();
