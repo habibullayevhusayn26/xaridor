@@ -37,7 +37,7 @@ Google akkaunt emailni o'zi tekshiradi; sayt Google parolini so'ramaydi va tasdi
    `GOOGLE_CLIENT_ID` ni yaratilgan OAuth Web Client ID bilan to'ldiring.
 4. Baza Atlas da turgani uchun Render da disk kerak emas.
 5. Bepul tarifda sayt 15 daqiqa so'rovsiz qolsa uxlaydi. UptimeRobot / cron-job.org dan
-   `https://SAYT.onrender.com/api/health` manziliga har 5 daqiqada GET so'rov yuboring (bitta so'rov o'tib ketsa ham sayt uxlamaydi).
+   `https://xaridor.onrender.com/api/health` manziliga har 5 daqiqada GET so'rov yuboring (bitta so'rov o'tib ketsa ham sayt uxlamaydi).
    Sayt va baza ishlayotgan bo'lsa `200 {"ok":true}`, baza ishlamasa `503` qaytadi, shuning uchun cron xizmatida xato haqida bildirishnomani yoqing.
 6. Render > *Settings* > *Health Check Path* ga `/api/health` yozing: yangi versiya tayyor bo'lgachgina ishga tushadi.
 7. Bepul tarifda oyiga jami 750 soat beriladi va u workspace'dagi barcha bepul servislarga umumiy. Bitta sayt doim uyg'oq tursa
