@@ -54,6 +54,9 @@ Google akkaunt emailni o'zi tekshiradi; sayt Google parolini so'ramaydi va tasdi
 - Foydalanuvchi parolni unutsa, saytdagi support tugmasi orqali [@habibullayev_28](https://t.me/habibullayev_28) ga murojaat qiladi. Botda foydalanuvchini topgach, admin vaqtinchalik parol berishi mumkin; asl parol ko'rinmaydi va user vaqtinchalik parol bilan kirgach yangisini o'rnatishi shart.
 - Bot qidiruviga ruxsat berilgan adminning shaxsiy Telegram akkaunt ID sini `TG_ADMIN_ID` ga kiriting. Guruhda sotuvchi arizasi tugmalarini bosish uchun ham shu ID ishlatiladi.
 
+- **Admin kirishi ikki bosqichli:** paroldan keyin bot `TG_ADMIN_ID` ga 8 xonali kod yuboradi (5 daqiqa amal qiladi). Shu sababli admin botga oldindan `/start` yozgan bo'lishi shart; aks holda admin panelga kirib bo'lmaydi. Admin sessiyasi 12 soat davom etadi.
+- Tasdiqlangan sotuvchini admin paneldagi **Sotuvchilar** bo'limidan bloklash mumkin: kabineti va bot huquqlari yopiladi, mahsulotlari yashiriladi, hali yuborilmagan buyurtmalari esa `TG_CHAT_ID` ga keladi. Blokdan chiqarilganda mahsulotlari qaytadi.
+
 ## 5. Sayt qidiruvi
 - Qidiruv Node.js/Express backend'da MongoDB'dagi faol mahsulot nomi, kategoriya, tavsif va teglari bo'yicha ishlaydi. Matn kichik harfga o'tkaziladi, apostroflar me'yorlanadi, o'zbek lotin/kirill transliteratsiyasi va trigram fuzzy ballari qo'llanadi. Fuzzy va semantik ro'yxatlar Reciprocal Rank Fusion bilan birlashtirilib, sotuv, reyting va ombor holati bilan tartiblanadi.
 - Semantik qatlam uchun `text-embedding-3-small` modeli tanlangan: u ko'p tilli qidiruv uchun, kichik embedding modeli va MongoDB hujjatlarida saqlash uchun mos. So'rov embeddingi 30 kunlik keshga yoziladi; mosligi past natija bo'lsa `gpt-4o-mini` faqat zaxirada so'rovni tuzatadi va tuzatish 30 kun keshlanadi. LLM ishlamasa fuzzy natija ishlashda davom etadi.

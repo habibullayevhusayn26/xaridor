@@ -57,7 +57,7 @@ async function api(url, opts = {}) {
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
   let d = {}; try { d = await r.json(); } catch {}
-  if (!r.ok) { const e = new Error(d.error || "Xatolik"); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error(d.error || "Xatolik"); e.status = r.status; e.restart = !!d.restart; throw e; }
   return d;
 }
 let tt;
@@ -81,9 +81,27 @@ function loginView(msg = "") {
     e.preventDefault();
     try {
       const r = await api("/auth/login", { method: "POST", body: Object.fromEntries(new FormData(e.target)) });
-      if (r.user.role !== "admin") return loginView("Bu akkaunt admin emas.");
-      localStorage.setItem("bz_admin_token", r.token); start();
+      if (!r.mfaRequired) return loginView("Bu akkaunt admin emas.");
+      codeView(r.challengeId);
     } catch (err) { loginView(err.message); }
+  };
+}
+
+function codeView(challengeId, msg = "") {
+  $("#app").innerHTML = `<form class="login form" id="cf"><h2>Tasdiqlash kodi</h2>
+    <p class="meta">Telegramingizga yuborilgan 8 xonali kodni kiriting. Kod 5 daqiqa amal qiladi.</p>
+    <label>Kod<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8"></label>
+    <div class="err">${esc(msg)}</div><button class="btn sun block">Tasdiqlash</button>
+    <button class="btn line block" type="button" id="codeBack">Ortga</button></form>`;
+  $("#cf").elements.code.focus();
+  $("#codeBack").onclick = () => loginView();
+  $("#cf").onsubmit = async e => {
+    e.preventDefault();
+    e.target.querySelector(".sun").disabled = true;
+    try {
+      const r = await api("/auth/verify-admin", { method: "POST", body: { challengeId, code: e.target.elements.code.value } });
+      localStorage.setItem("bz_admin_token", r.token); start();
+    } catch (err) { if (err.restart) loginView(err.message); else codeView(challengeId, err.message); }
   };
 }
 
@@ -376,7 +394,10 @@ async function viewReviews() {
 }
 
 async function viewSellers() {
-  const list = await api("/admin/sellers");
+  const [list, approved, blocked] = await Promise.all([
+    api("/admin/sellers"), api("/admin/sellers?status=approved"), api("/admin/sellers?status=blocked")
+  ]);
+  const managed = [...blocked, ...approved];
   $("#view").innerHTML = `<div class="panel"><h2>Admin tasdig'ini kutayotgan sotuvchilar</h2>
     ${list.length ? `<table><tr><th>Do'kon / egasi</th><th>Aloqa</th><th>Email</th><th></th></tr>` +
       list.map(seller => `<tr><td><b>${esc(seller.storeName)}</b><br>${esc(seller.name)}</td>
@@ -385,8 +406,28 @@ async function viewSellers() {
         <td style="white-space:nowrap"><button class="mini" data-seller-approve="${esc(seller.id)}" ${seller.emailVerified ? "" : "disabled"}>Tasdiqlash</button>
           <button class="mini del" data-seller-reject="${esc(seller.id)}">Rad etish</button></td></tr>`).join("") + `</table>`
       : `<p class="meta">Tasdiq kutayotgan sotuvchi yo'q.</p>`}
+    </div>
+    <div class="panel"><h2>Faol va bloklangan sotuvchilar</h2>
+    ${managed.length ? `<table><tr><th>Do'kon / egasi</th><th>Aloqa</th><th>Holati</th><th></th></tr>` +
+      managed.map(seller => `<tr class="${seller.status === "blocked" ? "off" : ""}"><td><b>${esc(seller.storeName)}</b><br>${esc(seller.name)}</td>
+        <td>${esc(seller.phone)}<br><small class="meta">${esc(seller.email)}</small></td>
+        <td>${seller.status === "blocked" ? "Bloklangan" : "Faol"}</td>
+        <td><button class="mini ${seller.status === "blocked" ? "" : "del"}" data-seller-block="${esc(seller.id)}" data-blocked="${seller.status !== "blocked"}">${seller.status === "blocked" ? "Blokdan chiqarish" : "Bloklash"}</button></td></tr>`).join("") + `</table>`
+      : `<p class="meta">Tasdiqlangan sotuvchi yo'q.</p>`}
     </div>`;
   $("#view").onclick = async event => {
+    const block = event.target.closest("[data-seller-block]");
+    if (block) {
+      const blocked = block.dataset.blocked === "true";
+      if (blocked && !confirm("Sotuvchi bloklansinmi? Uning mahsulotlari saytdan yashiriladi va kabineti yopiladi.")) return;
+      block.disabled = true;
+      try {
+        await api("/admin/sellers/" + encodeURIComponent(block.dataset.sellerBlock) + "/block", { method: "PATCH", body: { blocked } });
+        toast(blocked ? "Sotuvchi bloklandi" : "Sotuvchi blokdan chiqarildi");
+        render();
+      } catch (error) { toast(error.message); block.disabled = false; }
+      return;
+    }
     const approve = event.target.closest("[data-seller-approve]");
     const reject = event.target.closest("[data-seller-reject]");
     if (!approve && !reject) return;

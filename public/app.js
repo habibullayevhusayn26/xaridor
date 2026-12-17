@@ -22,7 +22,7 @@ async function api(url, opts = {}) {
   });
   let data = {};
   try { data = await r.json(); } catch {}
-  if (!r.ok) { const e = new Error(data.error || "Xatolik yuz berdi."); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error(data.error || "Xatolik yuz berdi."); e.status = r.status; e.restart = !!data.restart; throw e; }
   return data;
 }
 async function sellerApi(url) {
@@ -702,6 +702,7 @@ function openAccount(mode = "login") {
     const btn = e.target.querySelector("button[type=submit]"); btn.disabled = true;
     try {
       const r = await api(reg ? "/auth/register" : "/auth/login", { method: "POST", body: f });
+      if (r.mfaRequired) return openAdminCode(r.challengeId);
       state.user = r.user; store.set("user", r.user); store.set("token", r.token);
       if (r.user.mustChangePassword) {
         updateBadges();
@@ -710,6 +711,30 @@ function openAccount(mode = "login") {
       updateBadges(); closeAll(); toast("Xush kelibsiz, " + r.user.name.split(" ")[0] + "!");
       refreshMessages(true);
     } catch (err) { $("#authErr").textContent = err.message; btn.disabled = false; }
+  });
+}
+
+/* Admin parolidan keyin Telegramga yuborilgan kodni so'raydi */
+function openAdminCode(challengeId) {
+  $("#accountBody").innerHTML = `<h2>Tasdiqlash kodi</h2>
+    <p class="meta" style="margin-bottom:14px">Telegramingizga yuborilgan 8 xonali kodni kiriting. Kod 5 daqiqa amal qiladi.</p>
+    <form class="form" id="adminCodeForm">
+      <label>Kod<input name="code" required inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{8}" maxlength="8"></label>
+      <div class="err" id="adminCodeErr"></div>
+      <button class="btn sun block" type="submit">Tasdiqlash</button>
+    </form>`;
+  $("#adminCodeForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    const btn = e.target.querySelector("button[type=submit]"); btn.disabled = true;
+    try {
+      const r = await api("/auth/verify-admin", { method: "POST", body: { challengeId, code: e.target.elements.code.value } });
+      state.user = r.user; store.set("user", r.user); store.set("token", r.token);
+      updateBadges(); closeAll(); toast("Xush kelibsiz, " + r.user.name.split(" ")[0] + "!");
+      refreshMessages(true);
+    } catch (err) {
+      if (err.restart) { openAccount(); $("#authErr").textContent = err.message; return; }
+      $("#adminCodeErr").textContent = err.message; btn.disabled = false;
+    }
   });
 }
 

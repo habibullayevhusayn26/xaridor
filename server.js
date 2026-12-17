@@ -216,6 +216,25 @@ const htmlEscape = value => String(value).replace(/[&<>"']/g, character => ({
 }[character]));
 const ah = fn => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
 
+// Ro'yxatlarda rasm baytlari (5 MB gacha) va embedding bazadan yuklanmaydi
+const PRODUCT_LIST_PROJECTION = { "image.data": 0, searchEmbedding: 0 };
+const ACTIVE_PRODUCTS_TTL_MS = 5000;
+let activeProductsCache = null;
+function loadActiveProducts() {
+  if (activeProductsCache && activeProductsCache.expiresAt > Date.now()) return activeProductsCache.promise;
+  const entry = {
+    expiresAt: Infinity,
+    promise: products.find({ active: true }, { projection: { "image.data": 0 } }).sort({ sold: -1 }).toArray()
+  };
+  activeProductsCache = entry;
+  entry.promise.then(
+    () => { entry.expiresAt = Date.now() + ACTIVE_PRODUCTS_TTL_MS; },
+    () => { if (activeProductsCache === entry) activeProductsCache = null; }
+  );
+  return entry.promise;
+}
+const clearActiveProductsCache = () => { activeProductsCache = null; };
+
 let db, users, sellers, products, orders, counters, slides, promos, promoUses, messages, reviews, messageCampaigns, searchQueries, searchCache;
 const searchEmbeddingMemoryCache = new Map();
 const hashSearchText = value => crypto.createHash("sha256").update(value).digest("hex");
@@ -529,7 +548,7 @@ async function nextProductId() {
 
 // ---- Buyurtmani Telegramga yuborish (muvaffaqiyatsiz bo'lsa qayta uriniladi) ----
 const sending = new Set();
-async function orderTelegramTargets(order) {
+async function orderTelegramTargets(order, { blockedToAdmin = false } = {}) {
   const productIds = order.items.map(item => item.id);
   const productList = await products.find({ _id: { $in: productIds } }, {
     projection: { _id: 1, sellerId: 1, sellerStoreName: 1 }
@@ -555,6 +574,16 @@ async function orderTelegramTargets(order) {
       continue;
     }
     const seller = sellerById.get(String(sellerId));
+    if (blockedToAdmin && seller?.status === "blocked") {
+      // Bloklashdan oldin berilgan buyurtma yo'qolmasin: uni admin ko'rib chiqadi
+      const key = `blocked:${seller._id}`;
+      const group = groups.get(key) || {
+        key, chatId: TG_CHAT, kind: "seller", storeName: `${seller.storeName} (bloklangan)`, items: []
+      };
+      group.items.push(item);
+      groups.set(key, group);
+      continue;
+    }
     if (!seller || seller.status !== "approved" || !seller.telegramChatId)
       throw new Error(`Sotuvchi Telegram botini ulab bo'lmagan: ${item.sellerStoreName || product?.sellerStoreName || seller?.storeName || sellerId}`);
     const key = `seller:${seller._id}`;
@@ -572,7 +601,7 @@ async function sendOrderToTelegram(o) {
   if (sending.has(o._id)) return;
   sending.add(o._id);
   try {
-    const targets = await orderTelegramTargets(o);
+    const targets = await orderTelegramTargets(o, { blockedToAdmin: true });
     for (const target of targets) {
       const current = await orders.findOne({ _id: o._id }, { projection: { tgSentTo: 1 } });
       if (current?.tgSentTo?.includes(target.key)) continue;
@@ -640,7 +669,10 @@ async function flushSellerApplications() {
 async function flushTelegram() {
   try {
     const list = await orders.find({ tgSent: false }).sort({ created: 1 }).limit(20).toArray();
-    for (const o of list) await sendOrderToTelegram(o);
+    for (const o of list) {
+      try { await sendOrderToTelegram(o); }
+      catch (e) { console.warn(`${o._id} Telegramga yuborilmadi (keyin qayta uriniladi):`, e.message); }
+    }
   } catch (e) {
     console.warn("Telegramga yuborib bo'lmadi (keyin qayta uriniladi):", e.message);
   }
@@ -739,7 +771,7 @@ async function showTelegramCustomerCategories(chatId, messageId = null) {
     ? "🛍 Mahsulot turini tanlang:"
     : "🛍 Hozircha katalogda faol mahsulotlar yo'q.";
   if (messageId) {
-    await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text, reply_markup });
+    await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text, reply_markup: replyMarkup });
   } else {
     await telegramSend(chatId, text, replyMarkup);
   }
@@ -753,7 +785,7 @@ async function showTelegramCustomerProducts(chatId, categoryId, page = 0, messag
   const total = await products.countDocuments(filter);
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const currentPage = Math.max(0, Math.min(Number(page) || 0, pageCount - 1));
-  const list = await products.find(filter).sort({ sold: -1, _id: 1 })
+  const list = await products.find(filter, { projection: PRODUCT_LIST_PROJECTION }).sort({ sold: -1, _id: 1 })
     .skip(currentPage * pageSize).limit(pageSize).toArray();
   const categoryName = CATEGORIES.find(category => category.id === categoryId)?.name || "Barcha mahsulotlar";
   const text = list.length
@@ -917,7 +949,7 @@ async function handleTelegramCustomerMessage(message, command, text) {
     const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     const results = await products.find({
       active: true, name: { $regex: escapedQuery, $options: "i" }
-    }).sort({ sold: -1 }).limit(8).toArray();
+    }, { projection: PRODUCT_LIST_PROJECTION }).sort({ sold: -1 }).limit(8).toArray();
     if (!results.length) return reply(`🔎 «${query}» bo'yicha mahsulot topilmadi.`);
     const keyboard = telegramButtonRows(results.map((product, index) => ({
       text: String(index + 1),
@@ -944,7 +976,7 @@ async function showTelegramSellerProducts(chatId, seller, messageId = null, page
   const total = await products.countDocuments({ sellerId: seller._id });
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   page = Math.max(0, Math.min(page, pageCount - 1));
-  const list = await products.find({ sellerId: seller._id }).sort({ _id: -1 })
+  const list = await products.find({ sellerId: seller._id }, { projection: PRODUCT_LIST_PROJECTION }).sort({ _id: -1 })
     .skip(page * pageSize).limit(pageSize).toArray();
   const text = list.length
     ? `🛍 ${seller.storeName} — mahsulotlarim (${page + 1}/${pageCount}-sahifa):\n\n` + list.map(product =>
@@ -965,9 +997,9 @@ async function showTelegramSellerProducts(chatId, seller, messageId = null, page
     ? { inline_keyboard: keyboard }
     : await defaultTelegramKeyboard(chatId, telegramSellerKeyboard);
   if (messageId) {
-    await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text, reply_markup });
+    await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text, reply_markup: replyMarkup });
   } else {
-    await tgCall("sendMessage", { chat_id: chatId, text, reply_markup });
+    await tgCall("sendMessage", { chat_id: chatId, text, reply_markup: replyMarkup });
   }
 }
 
@@ -981,9 +1013,9 @@ async function showTelegramSellerProduct(chatId, seller, product, messageId = nu
     [telegramButton("Omborni o'zgartirish", "🖥", { callback_data: `sp:${product._id}:stock` })]
   ] };
   if (messageId) {
-    await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text, reply_markup });
+    await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text, reply_markup: replyMarkup });
   } else {
-    await tgCall("sendMessage", { chat_id: chatId, text, reply_markup });
+    await tgCall("sendMessage", { chat_id: chatId, text, reply_markup: replyMarkup });
   }
 }
 
@@ -1304,6 +1336,29 @@ async function reviewSellerApplication(id, status, reviewedBy, telegramMessage =
     { $set: { status, reviewedAt: new Date(), reviewedBy } },
     { returnDocument: "after" }
   );
+}
+
+// Bloklash sotuvchining sessiyalarini, bot huquqlarini va mahsulotlari sotuvini to'xtatadi
+async function setSellerBlocked(id, blocked, changedBy) {
+  if (!ObjectId.isValid(id)) return null;
+  const seller = await sellers.findOneAndUpdate(
+    { _id: new ObjectId(id), status: { $in: ["approved", "blocked"] } },
+    blocked
+      ? {
+        $set: { status: "blocked", blockedAt: new Date(), blockedBy: changedBy },
+        $unset: { telegramLinkTokenHash: "", telegramLinkExpiresAt: "" },
+        $inc: { tokenVersion: 1 }
+      }
+      : { $set: { status: "approved" }, $unset: { blockedAt: "", blockedBy: "" } },
+    { returnDocument: "after" }
+  );
+  if (!seller) return null;
+  // Sotuvchi o'zi yashirgan mahsulotlar blokdan chiqarilganda ochilib ketmasligi uchun belgilab qo'yiladi
+  if (blocked)
+    await products.updateMany({ sellerId: seller._id, active: true }, { $set: { active: false, hiddenBySellerBlock: true } });
+  else
+    await products.updateMany({ sellerId: seller._id, hiddenBySellerBlock: true }, { $set: { active: true }, $unset: { hiddenBySellerBlock: "" } });
+  return seller;
 }
 
 async function handleTelegramSellerMessage(message, seller, command, text) {
@@ -2032,6 +2087,39 @@ async function pollTelegram() {
 
 // ---- Yordamchilar ----
 const sign = u => jwt.sign({ id: String(u._id), role: u.role, ver: u.tokenVersion || 0 }, SECRET, { expiresIn: "30d" });
+// Admin tokeni faqat Telegram kodi tasdiqlangach beriladi (mfa belgisi) va 12 soat amal qiladi
+const signAdmin = u => jwt.sign({ id: String(u._id), role: u.role, ver: u.tokenVersion || 0, mfa: true }, SECRET, { expiresIn: "12h" });
+const ADMIN_CODE_TTL_MS = 5 * 60 * 1000;
+const ADMIN_CODE_ATTEMPTS = 5;
+const ADMIN_CODE_MAX_ACTIVE = 5;
+const adminLoginChallenges = new Map();
+const hashAdminCode = (challengeId, code) =>
+  crypto.createHmac("sha256", SECRET).update(`${challengeId}:${code}`).digest();
+async function startAdminLogin(user) {
+  const now = Date.now();
+  for (const [id, challenge] of adminLoginChallenges)
+    if (challenge.expiresAt <= now) adminLoginChallenges.delete(id);
+  const userId = String(user._id);
+  if ([...adminLoginChallenges.values()].filter(item => item.userId === userId).length >= ADMIN_CODE_MAX_ACTIVE)
+    return { error: "Juda ko'p kod so'raldi. 5 daqiqadan keyin qayta urinib ko'ring.", statusCode: 429 };
+  const challengeId = crypto.randomBytes(24).toString("hex");
+  const code = String(crypto.randomInt(100000000)).padStart(8, "0");
+  adminLoginChallenges.set(challengeId, {
+    userId, tokenVersion: user.tokenVersion || 0, codeHash: hashAdminCode(challengeId, code),
+    attempts: 0, expiresAt: now + ADMIN_CODE_TTL_MS
+  });
+  try {
+    await tgCall("sendMessage", {
+      chat_id: TG_ADMIN_ID,
+      text: `Admin panelga kirish kodi: ${code}\n\nKod 5 daqiqa amal qiladi. Uni hech kimga bermang. Agar siz kirmayotgan bo'lsangiz, parolingiz boshqalarga ma'lum: uni darhol almashtiring.`
+    });
+  } catch (error) {
+    adminLoginChallenges.delete(challengeId);
+    console.error("Admin kirish kodi Telegramga yuborilmadi:", error.message);
+    return { error: "Kirish kodini Telegramga yuborib bo'lmadi. Botga /start yozganingizni va TG_ADMIN_ID ni tekshiring.", statusCode: 503 };
+  }
+  return { challengeId };
+}
 const publicUser = u => ({
   id: u.userCode, name: u.name, phone: u.phone, role: u.role, mustChangePassword: !!u.mustChangePassword
 });
@@ -2067,7 +2155,7 @@ async function rankProductQuery(query, allProducts, queryVector, categoryHint = 
   });
 }
 async function runProductSearch(query, { suggestionsOnly = false } = {}) {
-  const allProducts = await products.find({ active: true }).sort({ sold: -1 }).toArray();
+  const allProducts = await loadActiveProducts();
   if (suggestionsOnly) {
     const fuzzy = await rankProductQuery(query, allProducts, null);
     return { results: fuzzy.slice(0, 6).map(item => item.product), correctedQuery: null, suggestions: [] };
@@ -2203,6 +2291,10 @@ function auth(required = true) {
         const u = await (isSellerToken ? sellers : users).findOne({ _id: new ObjectId(t.id) });
         if (u && (t.ver || 0) !== (u.tokenVersion || 0))
           return res.status(401).json({ error: "Sessiya muddati tugagan. Qayta kiring." });
+        if (u?.role === "admin" && t.mfa !== true) {
+          if (required) return res.status(401).json({ error: "Admin sifatida Telegram kodi bilan qayta kiring." });
+          return next();
+        }
         if (u && u.blockedAt) return res.status(403).json({ error: "Akkauntingiz bloklangan." });
         if (u?.mustChangePassword && !["/api/me", "/api/auth/change-password"].includes(req.path))
           return res.status(403).json({ error: "Davom etish uchun vaqtinchalik parolni yangilang." });
@@ -2222,7 +2314,11 @@ const sellerOnly = (req, res, next) =>
 const app = express();
 app.disable("x-powered-by");
 app.set("trust proxy", 1); // Render/Railway orqasida haqiqiy IP ni ko'rish uchun
-app.use(express.json({ limit: "7mb" }));
+// Katta so'rov (rasm) faqat admin/sotuvchi routerlarida, token tekshirilgandan keyin o'qiladi
+const smallJson = express.json({ limit: "100kb" });
+const imageJson = express.json({ limit: "7mb" });
+app.use((req, res, next) =>
+  /^\/api\/(?:admin|seller)(?:\/|$)/i.test(req.path) ? next() : smallJson(req, res, next));
 app.use((req, res, next) => {
   res.set({ "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "same-origin" });
   next();
@@ -2235,6 +2331,20 @@ const orderLimiter = rateLimit({ windowMs: 60 * 60 * 1000, limit: 30, standardHe
   message: { error: "Juda ko'p buyurtma. Keyinroq urinib ko'ring." } });
 const productSearchLimiter = rateLimit({ windowMs: 60 * 1000, limit: 120, standardHeaders: true, legacyHeaders: false,
   message: { error: "Qidiruv so'rovlari limiti tugadi. Birozdan keyin qayta urinib ko'ring." } });
+
+const isImagePath = req => /^\/(?:products|slides)\/[^/]+\/image\/?$/i.test(req.path);
+const apiLimiter = rateLimit({ windowMs: 60 * 1000, limit: 600, standardHeaders: true, legacyHeaders: false,
+  skip: req => req.path === "/health" || isImagePath(req),
+  message: { error: "Juda ko'p so'rov. Bir daqiqadan keyin qayta urinib ko'ring." } });
+const imageLimiter = rateLimit({ windowMs: 60 * 1000, limit: 1200, standardHeaders: true, legacyHeaders: false,
+  skip: req => !isImagePath(req),
+  message: { error: "Juda ko'p so'rov. Bir daqiqadan keyin qayta urinib ko'ring." } });
+app.use("/api", apiLimiter, imageLimiter, (req, res, next) => {
+  // Mahsulot yoki ombor o'zgargan bo'lishi mumkin: keshni yangilash
+  if (req.method !== "GET" && /^\/(?:admin|seller|orders)(?:\/|$)/i.test(req.path))
+    res.on("finish", () => { if (res.statusCode < 400) clearActiveProductsCache(); });
+  next();
+});
 
 // ---- Ochiq API ----
 app.get("/api/health", (req, res) => res.json({ ok: true }));
@@ -2287,7 +2397,7 @@ app.get("/api/search", productSearchLimiter, ah(async (req, res) => {
   });
 }));
 app.get("/api/products", ah(async (req, res) =>
-  res.json(await publicProductListOut(await products.find({ active: true }).sort({ sold: -1 }).toArray()))));
+  res.json(await publicProductListOut(await loadActiveProducts()))));
 app.get("/api/products/:id/reviews", auth(false), ah(async (req, res) => {
   const productId = Number(req.params.id);
   if (!Number.isSafeInteger(productId)) return res.status(404).json({ error: "Mahsulot topilmadi." });
@@ -2373,7 +2483,7 @@ app.get("/api/seller/google-config", (req, res) => {
   res.json({ clientId: GOOGLE_CLIENT_ID });
 });
 
-app.post("/api/seller/google", sellerAuthLimiter, ah(async (req, res) => {
+app.post("/api/seller/google", sellerAuthLimiter, smallJson, ah(async (req, res) => {
   if (!GOOGLE_CLIENT_ID) return res.status(503).json({ error: "Google orqali kirish sozlanmagan." });
   const credential = typeof req.body.credential === "string" ? req.body.credential : "";
   if (!credential || credential.length > 10000)
@@ -2394,6 +2504,7 @@ app.post("/api/seller/google", sellerAuthLimiter, ah(async (req, res) => {
   }
 
   let seller = await sellers.findOne({ email: googleUser.email });
+  if (seller?.blockedAt) return res.status(403).json({ error: "Sotuvchi akkauntingiz bloklangan." });
   const profileSubmitted = req.body.profileSubmitted === true;
   if (!seller) {
     if (!profileSubmitted) {
@@ -2469,7 +2580,35 @@ app.post("/api/auth/login", authLimiter, ah(async (req, res) => {
   if (!u || !(await bcrypt.compare(String(req.body.pass || ""), u.passHash)))
     return res.status(401).json({ error: "Telefon yoki parol noto'g'ri." });
   if (u.blockedAt) return res.status(403).json({ error: "Akkauntingiz bloklangan." });
+  if (u.role === "admin") {
+    const result = await startAdminLogin(u);
+    if (result.error) return res.status(result.statusCode).json({ error: result.error });
+    return res.json({ mfaRequired: true, challengeId: result.challengeId });
+  }
   res.json({ token: sign(u), user: publicUser(u) });
+}));
+
+app.post("/api/auth/verify-admin", authLimiter, ah(async (req, res) => {
+  const challengeId = String(req.body.challengeId || "");
+  const code = String(req.body.code || "").trim();
+  const challenge = adminLoginChallenges.get(challengeId);
+  if (!challenge || challenge.expiresAt <= Date.now()) {
+    adminLoginChallenges.delete(challengeId);
+    return res.status(401).json({ error: "Kod eskirgan. Qaytadan kiring.", restart: true });
+  }
+  challenge.attempts++;
+  if (!crypto.timingSafeEqual(challenge.codeHash, hashAdminCode(challengeId, code))) {
+    // Urinishlar tugagan so'rov muddati o'tguncha saqlanadi, shunda u faol so'rovlar limitiga kiradi
+    if (challenge.attempts >= ADMIN_CODE_ATTEMPTS) challenge.codeHash = crypto.randomBytes(32);
+    return res.status(401).json(challenge.attempts >= ADMIN_CODE_ATTEMPTS
+      ? { error: "Urinishlar tugadi. Qaytadan kiring.", restart: true }
+      : { error: "Kod noto'g'ri." });
+  }
+  adminLoginChallenges.delete(challengeId);
+  const user = await users.findOne({ _id: new ObjectId(challenge.userId), role: "admin" });
+  if (!user || user.blockedAt || (user.tokenVersion || 0) !== challenge.tokenVersion)
+    return res.status(401).json({ error: "Qaytadan kiring.", restart: true });
+  res.json({ token: signAdmin(user), user: publicUser(user) });
 }));
 
 app.post("/api/auth/change-password", auth(), ah(async (req, res) => {
@@ -2518,7 +2657,7 @@ app.post("/api/orders", orderLimiter, auth(), ah(async (req, res) => {
     qty.set(id, (qty.get(id) || 0) + q);
   }
   const ids = [...qty.keys()];
-  const found = await products.find({ _id: { $in: ids }, active: true }).toArray();
+  const found = await products.find({ _id: { $in: ids }, active: true }, { projection: PRODUCT_LIST_PROJECTION }).toArray();
   if (found.length !== ids.length) return res.status(400).json({ error: "Mahsulot topilmadi yoki sotuvdan olingan." });
   const promoCode = String(b.promo || "").trim().toUpperCase();
   const selectedPromo = promoCode ? await promos.findOne(promoFilter(promoCode)) : null;
@@ -2632,11 +2771,21 @@ app.post("/api/messages/read", auth(), ah(async (req, res) => {
 
 // ---- Admin ----
 const admin = express.Router();
-admin.use(auth(), adminOnly);
+admin.use(auth(), adminOnly, imageJson);
 
 admin.get("/sellers", ah(async (req, res) => {
-  const list = await sellers.find({ status: "pending" }).sort({ created: 1 }).limit(200).toArray();
+  const status = req.query.status === undefined ? "pending" : req.query.status;
+  if (!["pending", "approved", "blocked"].includes(status))
+    return res.status(400).json({ error: "Sotuvchi holati noto'g'ri." });
+  const list = await sellers.find({ status }).sort({ created: 1 }).limit(status === "pending" ? 200 : 1000).toArray();
   res.json(list.map(sellerOut));
+}));
+
+admin.patch("/sellers/:id/block", ah(async (req, res) => {
+  if (typeof req.body.blocked !== "boolean") return res.status(400).json({ error: "Bloklash holati noto'g'ri." });
+  const seller = await setSellerBlocked(req.params.id, req.body.blocked, req.user._id);
+  if (!seller) return res.status(404).json({ error: "Tasdiqlangan sotuvchi topilmadi." });
+  res.json(sellerOut(seller));
 }));
 
 admin.patch("/sellers/:id", ah(async (req, res) => {
@@ -2660,7 +2809,7 @@ admin.get("/stats", ah(async (req, res) => {
     users: await users.countDocuments({ role: "user" }),
     products: await products.countDocuments(),
     telegramPending: await orders.countDocuments({ tgSent: false }),
-    lowStock: (await products.find({ active: true, stock: { $lte: 5 } }).sort({ stock: 1 }).limit(10).toArray())
+    lowStock: (await products.find({ active: true, stock: { $lte: 5 } }, { projection: { name: 1, stock: 1 } }).sort({ stock: 1 }).limit(10).toArray())
       .map(p => ({ id: p._id, name: p.name, stock: p.stock }))
   });
 }));
@@ -2841,7 +2990,7 @@ admin.patch("/orders/:id", ah(async (req, res) => {
 }));
 
 admin.get("/products", ah(async (req, res) =>
-  res.json((await products.find().sort({ _id: -1 }).toArray()).map(productOut))));
+  res.json((await products.find({}, { projection: PRODUCT_LIST_PROJECTION }).sort({ _id: -1 }).toArray()).map(productOut))));
 
 function readProduct(b) {
   const rawTags = Array.isArray(b.tags) ? b.tags.join(",") : String(b.tags || "");
@@ -2899,7 +3048,7 @@ admin.delete("/products/:id", ah(async (req, res) => {
 }));
 
 const sellerRouter = express.Router();
-sellerRouter.use(auth(), sellerOnly);
+sellerRouter.use(auth(), sellerOnly, imageJson);
 sellerRouter.get("/me", (req, res) => res.json(sellerOut(req.user)));
 sellerRouter.get("/orders/:id", ah(async (req, res) => {
   if (req.user.status !== "approved")
@@ -2947,7 +3096,7 @@ sellerRouter.post("/telegram-link", ah(async (req, res) => {
   res.json({ botUrl: `https://t.me/${telegramBotUsername}?start=link_${rawToken}` });
 }));
 sellerRouter.get("/products", ah(async (req, res) =>
-  res.json((await products.find({ sellerId: req.user._id }).sort({ _id: -1 }).toArray()).map(productOut))));
+  res.json((await products.find({ sellerId: req.user._id }, { projection: PRODUCT_LIST_PROJECTION }).sort({ _id: -1 }).toArray()).map(productOut))));
 sellerRouter.post("/products", ah(async (req, res) => {
   if (req.user.status !== "approved")
     return res.status(403).json({ error: "Mahsulot qo'shish uchun admin tasdig'ini kuting." });
