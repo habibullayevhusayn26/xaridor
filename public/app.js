@@ -106,7 +106,7 @@ function renderLoading() {
 /* ---------- catalog UI ---------- */
 function renderStatic() {
   $("#chips").innerHTML = `<button class="chip" data-cat="">Hammasi</button>` +
-    CATEGORIES.map(c => `<button class="chip" data-cat="${c.id}">${c.name}</button>`).join("");
+    CATEGORIES.map(c => `<button class="chip" data-cat="${c.id}">${ic(c.icon, 18)}${c.name}</button>`).join("");
 }
 
 function filtered() {
@@ -125,28 +125,74 @@ function filtered() {
   return { list: state.q ? list : list.sort(s), searchResults };
 }
 
-function cardHTML(p) {
+const reducedMotion = () => matchMedia("(prefers-reduced-motion:reduce)").matches;
+/* Savatga qo'shilgan mahsulotda tugma o'rnida miqdor tanlagich chiqadi */
+function buyHTML(p) {
+  if (p.stock <= 0) return `<button class="add" disabled>Tugagan</button>`;
+  const count = state.cart[p.id];
+  return count
+    ? `<div class="stepper"><button data-dec="${p.id}" aria-label="Kamaytirish">−</button><b aria-label="Savatda">${count}</b><button data-inc="${p.id}" aria-label="Ko'paytirish">+</button></div>`
+    : `<button class="add" data-add="${p.id}">Savatga</button>`;
+}
+function syncBuyButtons() {
+  document.querySelectorAll("[data-buy]").forEach(box => {
+    const p = byId(+box.dataset.buy);
+    if (!p) return;
+    const count = box.querySelector(".stepper b");
+    if (count && state.cart[p.id]) { count.textContent = state.cart[p.id]; return; }
+    if (!!count === !!state.cart[p.id]) return;
+    const focused = box.contains(document.activeElement);
+    box.innerHTML = buyHTML(p);
+    if (focused) box.querySelector("[data-inc],[data-add]")?.focus({ preventScroll: true });
+  });
+}
+function bump(selector) {
+  const button = $(selector);
+  button.classList.remove("bump"); void button.offsetWidth; button.classList.add("bump");
+}
+function flyToCart(source) {
+  if (!source || reducedMotion()) return bump("#cartBtn");
+  const target = $("#cartBtn").getBoundingClientRect(), from = source.getBoundingClientRect();
+  const fly = document.createElement("div"), photo = source.querySelector(".product-photo, :scope > .ic");
+  fly.className = "fly";
+  if (photo) { const copy = photo.cloneNode(true); copy.removeAttribute("loading"); fly.append(copy); }
+  Object.assign(fly.style, { left: from.left + "px", top: from.top + "px", width: from.width + "px", height: from.height + "px" });
+  document.body.append(fly);
+  const x = target.left + target.width / 2 - from.left - from.width / 2;
+  const y = target.top + target.height / 2 - from.top - from.height / 2;
+  fly.animate([
+    { transform: "none", opacity: 1 },
+    { transform: `translate(${x * .45}px, ${y * .45 - 50}px) scale(.45) rotate(-6deg)`, opacity: 1, offset: .5 },
+    { transform: `translate(${x}px, ${y}px) scale(.08)`, opacity: .5 }
+  ], { duration: 650, easing: "cubic-bezier(.5,0,.3,1)" }).finished.catch(() => {}).then(() => { fly.remove(); bump("#cartBtn"); });
+}
+function cardHTML(p, index = 0) {
   const fav = state.favs.includes(p.id);
-  return `<article class="card">
+  return `<article class="card" style="--i:${index}">
     <div class="pic" style="background:${p.color}" data-open="${p.id}">
       ${hasDiscount(p) ? `<span class="badge">-${disc(p)}%</span>` : ""}${p.image ? `<img class="product-photo" src="${esc(p.image)}" alt="${esc(p.name)}" loading="lazy">` : ic(p.icon, 84)}
       <button class="heart ${fav ? "on" : ""}" data-fav="${p.id}" aria-label="Sevimlilarga qo'shish">${ic("heart", 18, fav)}</button>
     </div>
     <div class="info">
       <div class="price-block">
-        <div class="price">${fmt(p.price)}</div>
+        <div class="price ${hasDiscount(p) ? "sale" : ""}">${fmt(p.price)}</div>
         ${hasDiscount(p) ? `<div class="old">${fmt(p.old)}</div>` : ""}
       </div>
       <div class="inst">Oyiga ${fmt(p.price / 12)} dan · 12 oy</div>
       <div class="name" data-open="${p.id}">${esc(p.name)}</div>
       ${p.sellerStoreName ? `<div class="seller-byline">Sotuvchi: <b>${esc(p.sellerStoreName)}</b></div>` : ""}
       <div class="meta"><b>${ic("star", 13, true)} ${p.rating}</b> · ${p.sold.toLocaleString("uz-UZ")} ta sotilgan</div>
-      <button class="add" data-add="${p.id}" ${p.stock <= 0 ? "disabled" : ""}>${p.stock <= 0 ? "Tugagan" : "Savatga"}</button>
+      <div class="buy" data-buy="${p.id}">${buyHTML(p)}</div>
     </div></article>`;
 }
 
+let shownProducts = "";
 function renderGrid() {
   const { list } = filtered();
+  // Kirish animatsiyasi faqat ro'yxat o'zgarganda, har bosishda emas
+  const shown = list.map(p => p.id).join();
+  $("#grid").classList.toggle("enter", shown !== shownProducts);
+  shownProducts = shown;
   const c = CATEGORIES.find(c => c.id === state.cat);
   $("#title").textContent = state.onlyFav ? "Sevimlilar" : state.q
     ? state.searchCorrectedQuery
@@ -215,21 +261,31 @@ async function refreshMessages(notify = false) {
 
 function persist() {
   store.set("cart", state.cart); store.set("favs", state.favs); store.set("promo", state.promo);
-  updateBadges();
+  updateBadges(); syncBuyButtons();
 }
 
 /* ---------- cart ---------- */
-function addToCart(id, q = 1, button = null) { const p = byId(id); if (!p || p.stock <= 0) return toast("Mahsulot tugagan"); if ((state.cart[id] || 0) + q > p.stock) return toast("Omborda faqat " + p.stock + " dona bor"); state.cart[id] = (state.cart[id] || 0) + q; persist(); toast("Savatga qo'shildi"); if (button) { button.classList.remove("added"); void button.offsetWidth; button.classList.add("added"); setTimeout(() => button.classList.remove("added"), 650); } if (!$("#cartDrawer").hidden) renderCart(); }
-function setQty(id, q) { if (q <= 0) delete state.cart[id]; else state.cart[id] = Math.min(q, 99, (byId(id) || { stock: 99 }).stock); persist(); renderCart(); }
+function addToCart(id, q = 1, button = null) { const p = byId(id); if (!p || p.stock <= 0) return toast("Mahsulot tugagan"); if ((state.cart[id] || 0) + q > p.stock) return toast("Omborda faqat " + p.stock + " dona bor"); state.cart[id] = (state.cart[id] || 0) + q; flyToCart(button?.closest(".card, .pd")?.querySelector(".pic, .big")); persist(); if (!$("#cartDrawer").hidden) renderCart(); }
+function setQty(id, q) { const stock = byId(id)?.stock; if (q > stock) toast("Omborda faqat " + stock + " dona bor"); if (q <= 0) delete state.cart[id]; else state.cart[id] = Math.min(q, 99, (byId(id) || { stock: 99 }).stock); persist(); renderCart(); }
+const favLabel = on => `${ic("heart", 18, on)} ${on ? "Sevimlilardan olib tashlash" : "Sevimlilarga qo'shish"}`;
 function toggleFav(id) {
   const i = state.favs.indexOf(id); i >= 0 ? state.favs.splice(i, 1) : state.favs.push(id);
-  persist(); renderGrid(); if (!$("#modal").hidden && $("#modalBox .pd")) openProduct(id, true);
+  persist();
+  const on = state.favs.includes(id);
+  if (on) bump("#favBtn");
+  if (state.onlyFav) renderGrid();
+  document.querySelectorAll(`[data-fav="${id}"]`).forEach(button => {
+    if (button.classList.contains("heart")) {
+      button.classList.toggle("on", on); button.classList.toggle("beat", on);
+      button.innerHTML = ic("heart", 18, on);
+    } else button.innerHTML = favLabel(on);
+  });
 }
 function orderTracker(status) {
   if (status === "Bekor qilindi") return `<p class="order-cancelled">Buyurtma bekor qilindi</p>`;
   const active = ORDER_STATUSES.indexOf(status);
   return `<ol class="order-tracker">${ORDER_STATUSES.map((step, index) =>
-    `<li class="${index <= active ? "complete" : ""}"><span>${index < active ? "✓" : index + 1}</span><small>${step}</small></li>`
+    `<li class="${index <= active ? "complete" : ""} ${index === active ? "now" : ""}" style="--i:${index}"><span>${index < active ? "✓" : index + 1}</span><small>${step}</small></li>`
   ).join("")}</ol>`;
 }
 function reorderOrder(order) {
@@ -261,24 +317,26 @@ function totals() {
 function renderCart() {
   const ids = Object.keys(state.cart).filter(id => byId(+id));
   if (!ids.length) {
-    $("#cartBody").innerHTML = `<div class="empty"><b>Savat bo'sh</b>Mahsulotlarni tanlab, savatga qo'shing.</div>`;
+    $("#cartBody").innerHTML = `<div class="empty">${ic("cart", 38)}<b>Savat bo'sh</b>Mahsulotlarni tanlab, savatga qo'shing.</div>`;
     $("#cartFoot").innerHTML = ""; return;
   }
   $("#cartBody").innerHTML = ids.map(id => {
     const p = byId(+id), q = state.cart[id];
     return `<div class="line-item">
       <div class="thumb" style="background:${p.color}">${p.image ? `<img class="product-photo" src="${esc(p.image)}" alt="${esc(p.name)}">` : ic(p.icon, 34)}</div>
-      <div><div style="font-size:14px">${esc(p.name)}</div>
+      <div><div class="line-name">${esc(p.name)}</div>
         <div class="qty"><button data-dec="${id}" aria-label="Kamaytirish">−</button><span>${q}</span><button data-inc="${id}" aria-label="Ko'paytirish">+</button></div></div>
-      <div style="text-align:right"><b>${fmt(p.price * q)}</b><br><button class="rm" data-rm="${id}">O'chirish</button></div></div>`;
+      <div class="line-sum"><b>${fmt(p.price * q)}</b><br><button class="rm" data-rm="${id}">O'chirish</button></div></div>`;
   }).join("");
   const t = totals();
+  const left = FREE_SHIP - (t.sub - t.d);
   $("#cartFoot").innerHTML = `
+    ${left > 0 ? `<div class="ship-left">Bepul yetkazishgacha yana ${fmt(left)}<span style="--p:${Math.max(4, Math.round((1 - left / FREE_SHIP) * 100))}%"></span></div>` : ""}
     <div class="promo"><input id="promoIn" placeholder="Promokod" value="${esc(state.promo)}"><button class="btn line" id="promoBtn">Qo'llash</button></div>
     ${state.promoInfo?.minOrderAmount && t.sub < state.promoInfo.minOrderAmount
       ? `<small class="meta">Promokod ${fmt(state.promoInfo.minOrderAmount)} yoki undan yuqori xaridga amal qiladi.</small>` : ""}
     <div class="row"><span>Mahsulotlar</span><span>${fmt(t.sub)}</span></div>
-    ${t.d ? `<div class="row" style="color:#146c3a"><span>Chegirma</span><span>−${fmt(t.d)}</span></div>` : ""}
+    ${t.d ? `<div class="row saved"><span>Chegirma</span><span>−${fmt(t.d)}</span></div>` : ""}
     <div class="row"><span>Yetkazish</span><span>${t.ship ? fmt(t.ship) : "Bepul"}</span></div>
     <div class="row total"><span>Jami</span><span>${fmt(t.total)}</span></div>
     <button class="btn sun block" id="checkoutBtn">Buyurtma berish</button>`;
@@ -312,16 +370,16 @@ function openProduct(id, keep) {
       <h2>${esc(p.name)}</h2>
       ${p.sellerStoreName ? `<div class="seller-byline">Sotuvchi: <b>${esc(p.sellerStoreName)}</b></div>` : ""}
       <div class="meta"><b>${ic("star", 13, true)} ${p.rating}</b> · ${p.sold.toLocaleString("uz-UZ")} ta sotilgan</div>
-      <div class="price" style="font-size:26px">${fmt(p.price)}${hasDiscount(p) ? `<span class="old">${fmt(p.old)}</span>` : ""}</div>
+      <div class="price ${hasDiscount(p) ? "sale" : ""}">${fmt(p.price)}${hasDiscount(p) ? `<span class="old">${fmt(p.old)}</span>` : ""}</div>
       <div class="inst">Oyiga ${fmt(p.price / 12)} dan · 12 oy</div>
-      <p>${esc(p.desc)}</p>
-      <button class="btn sun block" data-add="${p.id}" ${p.stock <= 0 ? "disabled" : ""}>${p.stock <= 0 ? "Omborda yo'q" : "Savatga qo'shish"}</button>
-      <button class="btn line block" data-fav="${p.id}">${ic("heart", 18, fav)} ${fav ? "Sevimlilardan olib tashlash" : "Sevimlilarga qo'shish"}</button>
+      <div class="buy" data-buy="${p.id}">${buyHTML(p)}</div>
+      <button class="btn line block" data-fav="${p.id}">${favLabel(fav)}</button>
+      ${p.desc ? `<p class="desc">${esc(p.desc)}</p>` : ""}
     </div></div>
     <section class="product-reviews" id="productReviews" data-product-id="${p.id}">
       <h2>Mijozlar sharhlari</h2><p class="meta">Sharhlar yuklanmoqda...</p>
     </section>
-    ${rel.length ? `<h2 style="margin-top:22px">O'xshash mahsulotlar</h2><div class="grid related-grid">${rel.map(cardHTML).join("")}</div>` : ""}`);
+    ${rel.length ? `<h2 class="related-title">O'xshash mahsulotlar</h2><div class="grid related-grid">${rel.map(cardHTML).join("")}</div>` : ""}`);
   loadProductReviews(p.id);
 }
 
@@ -422,7 +480,7 @@ function openCheckout() {
       destroyCheckoutMap();
       showModal(`<div class="empty" style="grid-column:auto"><div class="done">${ic("check", 72)}</div><b>Buyurtma qabul qilindi!</b>
         Buyurtma raqami: <b style="display:inline">${order.id}</b><br>Operator tez orada ${esc(order.phone)} raqamiga qo'ng'iroq qiladi.
-        <br><br><button class="btn dark" id="seeOrders">Buyurtmalarim</button></div>`);
+        <button class="btn sun" id="seeOrders">Buyurtmalarim</button></div>${verifyHTML()}`);
     } catch (err) {
       if (err.status === 401) { logout(); closeAll(); openAccount(); }
       $("#coErr") && ($("#coErr").textContent = err.message); btn.disabled = false;
@@ -676,7 +734,7 @@ function openAccount(mode = "login") {
   $("#accountDrawer").hidden = false;
   openOverlay();
   if (state.user) {
-    $("#accountBody").innerHTML = `<h2>${esc(state.user.name)}</h2><p class="meta" style="margin-bottom:16px">ID: ${esc(state.user.id || "—")}<br>${esc(state.user.phone)}</p>
+    $("#accountBody").innerHTML = `<h2>${esc(state.user.name)}</h2><p class="meta" style="margin-bottom:16px">ID: ${esc(state.user.id || "—")}<br>${esc(state.user.phone)}</p>${verifyHTML()}
       <nav class="account-menu" aria-label="Profil menyusi">
       <button class="account-menu-item" id="accountFavorites"><span class="account-menu-icon">${ic("heart", 21)}</span><span class="account-menu-label">Sevimlilar</span></button>
       <button class="account-menu-item" id="accountCart"><span class="account-menu-icon">${ic("cart", 21)}</span><span class="account-menu-label">Savat</span></button>
@@ -724,6 +782,57 @@ function openAccount(mode = "login") {
   });
 }
 
+/* Telefonni Telegram bot orqali tasdiqlash: havola olinadi, so'ng natija /me orqali kuzatiladi */
+let verifyTimer;
+function verifyHTML() {
+  const u = state.user;
+  if (!u || u.role !== "user") return "";
+  if (u.phoneVerified && u.telegramLinked)
+    return `<div class="verify ok" data-verify>${ic("check", 26)}<p><b>Raqam tasdiqlangan</b><br>Buyurtma holati haqidagi xabarlar Telegramga keladi.</p></div>`;
+  return `<div class="verify" data-verify><b>${u.phoneVerified ? "Telegramni qayta ulang" : "Telefon raqamingizni tasdiqlang"}</b>
+    <p>Telegram orqali, bepul. Buyurtmangiz yo'lga chiqqanda botdan xabar olasiz.</p>
+    <button class="btn sun block" type="button" data-verify-start>Telegram orqali tasdiqlash</button>
+    <div class="err" data-verify-error role="alert" hidden></div></div>`;
+}
+function redrawVerify() {
+  document.querySelectorAll("[data-verify]").forEach(box => { box.outerHTML = verifyHTML(); });
+}
+async function startVerify(button) {
+  const box = button.closest("[data-verify]"), error = $("[data-verify-error]", box);
+  button.disabled = true; error.hidden = true;
+  try {
+    const { botUrl } = await api("/auth/telegram-verify", { method: "POST" });
+    const link = document.createElement("a");
+    Object.assign(link, { className: "btn sun block", href: botUrl, target: "_blank", rel: "noopener", textContent: "Telegramni ochish" });
+    button.replaceWith(link);
+    $("p", box).textContent = "Botda Start ni, so'ng «Raqamni ulashish» ni bosing. Havola 10 daqiqa amal qiladi.";
+    error.insertAdjacentHTML("beforebegin", `<div class="waiting" role="status">Tasdiqlanishini kutyapmiz</div>`);
+    link.focus();
+    watchVerify(Date.now() + 10 * 60 * 1000);
+  } catch (err) {
+    if (err.status === 409) return refreshVerify();
+    error.textContent = err.message; error.hidden = false; button.disabled = false;
+  }
+}
+async function refreshVerify() {
+  const user = await api("/me");
+  state.user = user; store.set("user", user);
+  if (!user.phoneVerified || !user.telegramLinked) return false;
+  redrawVerify();
+  toast("Telefon raqamingiz tasdiqlandi!", 3500);
+  return true;
+}
+function watchVerify(until) {
+  clearTimeout(verifyTimer);
+  verifyTimer = setTimeout(async () => {
+    if (!state.user || !$("[data-verify] .waiting")) return;
+    if (Date.now() > until) return redrawVerify();
+    try { if (!document.hidden && await refreshVerify()) return; }
+    catch (err) { if (err.status === 401 || err.status === 403) return logout(); }
+    watchVerify(until);
+  }, 3000);
+}
+
 /* Admin parolidan keyin Telegramga yuborilgan kodni so'raydi */
 function openAdminCode(challengeId) {
   $("#accountBody").innerHTML = `<h2>Tasdiqlash kodi</h2>
@@ -756,10 +865,9 @@ let SLIDES = [
 ];
 let si = 0, st;
 function renderHero() {
-  $("#hero").innerHTML = SLIDES.map((s, i) => `<div class="slide ${i ? "" : "on"}" style="background:${esc(s.bg || "linear-gradient(120deg,#F2A900,#17807A)")}">
+  $("#hero").innerHTML = SLIDES.map((s, i) => `<div class="slide ${i ? "" : "on"} ${s.image ? "photo" : ""}">
     ${s.image ? `<img class="hero-image" src="${esc(s.image)}" alt="">` : ""}
-    <div class="slide-copy"><h2>${esc(s.title)}</h2><p>${esc(s.description)}</p>${s.category ? `<button class="btn sun" data-cat="${esc(s.category)}">Ko'rish</button>` : ""}</div>
-    ${s.image ? "" : `<div class="big">${ic(s.icon || "sparkles", 160)}</div>`}</div>`).join("") +
+    <div class="slide-copy"><h2>${esc(s.title)}</h2><p>${esc(s.description)}</p>${s.category ? `<button class="btn sun" data-cat="${esc(s.category)}">Ko'rish</button>` : ""}</div></div>`).join("") +
     (SLIDES.length > 1 ? `<div class="dots">${SLIDES.map((_, i) => `<button data-slide="${i}" class="${i ? "" : "on"}" aria-label="${i + 1}-slayd"></button>`).join("")}</div>` : "");
   startSlider();
 }
@@ -769,7 +877,14 @@ function goSlide(i) {
   document.querySelectorAll(".slide").forEach((s, k) => s.classList.toggle("on", k === si));
   document.querySelectorAll(".dots button").forEach((s, k) => s.classList.toggle("on", k === si));
 }
-function startSlider() { clearInterval(st); if (SLIDES.length > 1 && !matchMedia("(prefers-reduced-motion:reduce)").matches) st = setInterval(() => goSlide(si + 1), 5000); }
+function startSlider() { clearInterval(st); if (SLIDES.length > 1 && !matchMedia("(prefers-reduced-motion:reduce)").matches) st = setInterval(() => { if (!document.hidden) goSlide(si + 1); }, 6000); }
+let swipeX = null;
+$("#hero").addEventListener("pointerdown", e => { swipeX = e.clientX; });
+$("#hero").addEventListener("pointerup", e => {
+  const distance = swipeX === null ? 0 : e.clientX - swipeX;
+  swipeX = null;
+  if (Math.abs(distance) > 45) { goSlide(si + (distance < 0 ? 1 : -1)); startSlider(); }
+});
 
 /* ---------- navigation / search ---------- */
 function setCat(c) {
@@ -826,6 +941,7 @@ document.addEventListener("click", e => {
   const t = e.target, g = a => t.closest(`[${a}]`);
   const accountAction = t.closest("#accountFavorites, #accountCart, #accountMessages, #myOrders, #logout, #messagesBtn");
   let el;
+  if ((el = g("data-verify-start"))) return startVerify(el);
   if ((el = g("data-search-query"))) return doSearch(el.dataset.searchQuery);
   if ((el = g("data-fav"))) { e.stopPropagation(); return toggleFav(+el.dataset.fav); }
   if ((el = g("data-add"))) return addToCart(+el.dataset.add, 1, el);
@@ -863,6 +979,7 @@ document.addEventListener("click", e => {
   }
   if (!t.closest(".search")) $("#suggest").hidden = true;
 });
+$("#homeBtn").onclick = () => setCat(null);
 $("#brand").onclick = e => { e.preventDefault(); setCat(null); };
 $("#cartBtn").onclick = openCart;
 $("#accBtn").onclick = () => openAccount();

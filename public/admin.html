@@ -5,38 +5,45 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Xaridor — admin panel</title>
 <link rel="icon" href="logo.svg">
-<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Unbounded:wght@600;700&display=swap" rel="stylesheet">
+<link rel="preload" href="/fonts/onest-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <style>
 .a-top{background:#fff;border-bottom:1px solid var(--line)}
 .a-top .wrap{display:flex;align-items:center;gap:14px;padding-top:12px;padding-bottom:12px;flex-wrap:wrap}
 .a-top .sp{flex:1}
-.a-tabs{display:flex;flex-wrap:wrap;gap:6px;margin:18px 0}
-.a-tabs button{padding:10px 18px;border-radius:10px;background:#fff;font-weight:600}
-.a-tabs button.on{border:1.5px solid var(--sun);background:#fff;color:var(--ink)}
-.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px}
-.kpi{background:#fff;border-radius:var(--r);padding:16px}
-.kpi small{color:var(--mute)}.kpi b{display:block;font-size:24px;margin-top:4px}
-.panel{min-width:0;max-width:100%;overflow-x:hidden;background:#fff;border-radius:var(--r);padding:16px;margin-top:14px}
+.a-tabs{display:flex;gap:4px;margin:20px 0;padding:5px;overflow-x:auto;scrollbar-width:none;border-radius:17px;background:var(--soft)}
+.a-tabs button{flex:none;min-height:42px;padding:0 17px;border-radius:13px;color:var(--mute);font-weight:700;transition:background .25s,color .25s}
+.a-tabs button:hover{color:var(--ink)}
+.a-tabs button.on{background:var(--ink);color:#fff}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+.kpi{background:#fff;border:1px solid var(--line);border-radius:var(--r);padding:18px 20px;animation:rise .45s var(--ease) both}
+.kpi small{color:var(--mute);font-size:13px}.kpi b{display:block;font-size:26px;letter-spacing:-.03em;margin-top:4px}
+.panel{min-width:0;max-width:100%;overflow-x:hidden;background:#fff;border:1px solid var(--line);border-radius:22px;padding:22px;margin-top:16px}
+.panel h2{margin-bottom:14px;font-size:21px}
 table{width:100%;max-width:100%;table-layout:fixed;border-collapse:collapse;font-size:14px}
 th,td{text-align:left;padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:anywhere}
 td[style*="white-space:nowrap"]{white-space:normal!important}
 th{color:var(--mute);font-weight:500;font-size:13px}
-td select{padding:6px 8px;border:1.5px solid var(--line);border-radius:8px}
-.mini{padding:6px 12px;border-radius:8px;font-size:13px;font-weight:600;border:1.5px solid var(--line)}
-.mini:hover{border-color:var(--teal)}.mini.del:hover{border-color:var(--coral);color:var(--coral)}
-.login{max-width:380px;margin:12vh auto;background:#fff;padding:26px;border-radius:20px}
-.mini{cursor:pointer;background:#fff;color:var(--ink)}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+td select{width:100%;min-height:40px;padding:6px 10px;border:1.5px solid var(--line);border-radius:11px;background:#fff}
+tbody tr{transition:background .2s}tbody tr:hover{background:var(--bg)}
+.login{position:relative;max-width:400px;margin:12vh auto;background:#fff;padding:42px 28px 28px;border:1px solid var(--line);border-radius:24px;overflow:hidden;animation:rise .5s var(--ease) both}
 .off{opacity:.5}
-.product-thumb{width:44px;height:44px;display:grid;place-items:center;border-radius:8px;overflow:hidden;color:var(--teal)}
-.product-thumb img{width:100%;height:100%;object-fit:contain}
-.image-preview{display:block;width:100%;height:220px;max-width:100%;max-height:220px;object-fit:contain;background:var(--bg);border-radius:10px}
+.product-thumb{width:44px;height:44px;display:grid;place-items:center;border-radius:8px;overflow:hidden;background:var(--soft);color:var(--brand)}
+.product-thumb img{width:100%;height:100%;object-fit:cover}
 .banner-thumb{width:110px;height:62px;object-fit:cover;border-radius:8px;background:var(--bg)}
 .panel button{max-width:100%;white-space:normal}
+@media(max-width:760px){
+  .a-top .wrap{flex-wrap:wrap}
+  table,tbody,tr,td{display:block}
+  tr:has(>th){display:none}
+  tr{padding:14px 0;border-bottom:1px solid var(--line)}
+  td{padding:3px 0;border:0}
+  .panel{padding:16px}
+  .mini{min-height:40px}
+}
 </style>
 </head>
-<body>
+<body class="admin-body">
 <div id="app"></div>
 <div class="modal" id="modal" hidden><div class="box" id="modalBox"></div></div>
 <div class="toast" id="toast" hidden></div>
@@ -51,13 +58,18 @@ const STATUSES = ["Qabul qilindi", "Yig'ilmoqda", "Yo'lda", "Yetkazildi", "Bekor
 let tab = "stats", cache = {}, selectedMessageUser = null, messageSearchResults = [], messageSearchQuery = "";
 
 const tok = () => { try { return localStorage.getItem("bz_admin_token"); } catch { return null; } };
+// Bo'lim almashgach, eski bo'limning kechikkan javobi yangi ekranni bosib ketmasin
+let viewId = 0;
 async function api(url, opts = {}) {
+  const startedIn = viewId, reading = !opts.method || opts.method === "GET";
+  const stale = () => reading && startedIn !== viewId;
   const r = await fetch("/api" + url, {
     method: opts.method || "GET",
     headers: { "Content-Type": "application/json", ...(tok() ? { Authorization: "Bearer " + tok() } : {}) },
     body: opts.body ? JSON.stringify(opts.body) : undefined
   });
   let d = {}; try { d = await r.json(); } catch {}
+  if (stale()) return new Promise(() => {});
   if (!r.ok) { const e = new Error(d.error || "Xatolik"); e.status = r.status; e.restart = !!d.restart; throw e; }
   return d;
 }
@@ -116,7 +128,7 @@ async function start() {
 }
 
 function shell(me) {
-  $("#app").innerHTML = `<div class="a-top"><div class="wrap"><img src="logo.svg" width="34" height="34" alt=""><b style="font-family:Unbounded,sans-serif;color:var(--teal)">Xaridor admin</b>
+  $("#app").innerHTML = `<div class="a-top"><div class="wrap"><img src="logo.svg" width="34" height="34" alt=""><b style="font-size:20px;letter-spacing:-.03em">Xaridor admin</b>
     <span class="sp"></span><button class="mini" id="tgTest">Telegramni tekshirish</button><a href="/" class="mini" style="text-decoration:none">Saytga o'tish</a><button class="mini" id="out">Chiqish (${esc(me.name)})</button></div></div>
     <div class="wrap"><div class="a-tabs" id="tabs">
       <button data-t="stats">Statistika</button><button data-t="orders">Buyurtmalar</button><button data-t="products">Mahsulotlar</button>
@@ -129,6 +141,7 @@ function shell(me) {
 }
 
 async function render() {
+  viewId++;
   document.querySelectorAll("#tabs button").forEach(b => b.classList.toggle("on", b.dataset.t === tab));
   $("#view").innerHTML = `<p class="meta">Yuklanmoqda...</p>`;
   try { await ({ stats: viewStats, orders: viewOrders, products: viewProducts, reviews: viewReviews, sellers: viewSellers, slides: viewSlides, promos: viewPromos, messages: viewMessages })[tab](); }
@@ -341,7 +354,7 @@ async function viewOrders() {
     </form>
     <div class="panel">${list.length ? `<table><tr><th>№ / sana</th><th>Mijoz</th><th>Mahsulotlar</th><th>Jami</th><th>Holat</th></tr>` +
     list.map(o => `<tr><td><b>${o.id}</b><br><small class="meta">${new Date(o.created).toLocaleString("uz-UZ")}</small></td>
-      <td>${esc(o.name)}<br>${esc(o.phone)}<br><small class="meta">${esc(o.city)}, ${esc(o.addr)}<br>${o.location ? `<a href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(o.location.lat)}&mlon=${encodeURIComponent(o.location.lng)}#map=17/${encodeURIComponent(o.location.lat)}/${encodeURIComponent(o.location.lng)}" target="_blank" rel="noopener noreferrer">Xaritada ochish</a><br>` : ""}${esc(o.pay)}${o.promo ? " · " + esc(o.promo) : ""}</small></td>
+      <td>${esc(o.name)}<br>${esc(o.phone)}${o.phoneVerified ? ` <span class="verified">tasdiqlangan</span>` : ""}<br><small class="meta">${esc(o.city)}, ${esc(o.addr)}<br>${o.location ? `<a href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(o.location.lat)}&mlon=${encodeURIComponent(o.location.lng)}#map=17/${encodeURIComponent(o.location.lat)}/${encodeURIComponent(o.location.lng)}" target="_blank" rel="noopener noreferrer">Xaritada ochish</a><br>` : ""}${esc(o.pay)}${o.promo ? " · " + esc(o.promo) : ""}</small></td>
       <td>${o.items.map(i => `<div class="it" style="display:flex;gap:6px;align-items:center">${ic(i.icon, 16)}${esc(i.name)} × ${i.q}</div>`).join("")}</td>
       <td><b>${fmt(o.total)}</b></td>
       <td><select data-oid="${o.id}">${STATUSES.map(s => `<option ${s === o.status ? "selected" : ""}>${s}</option>`).join("")}</select></td></tr>`).join("") + `</table>`

@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Xaridor</title>
 <link rel="icon" href="logo.svg">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Unbounded:wght@600;700&display=swap" rel="stylesheet">
+<meta name="description" content="Xaridor — Farg'ona bo'ylab 1 kunda yetkaziladigan onlayn bozor: kiyim, texnika, uy va bolalar uchun mahsulotlar.">
+<meta name="theme-color" content="#B3123C">
+<link rel="preload" href="/fonts/onest-latin.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -16,13 +17,14 @@
   <div class="wrap bar">
     <a class="brand" href="#" id="brand"><img src="logo.svg" alt="" width="40" height="40"><span>Xaridor</span></a>
     <div class="search" role="search">
-      <input id="q" type="search" placeholder="Mahsulot nomi yoki turini qidiring" autocomplete="off" aria-label="Qidiruv" aria-controls="suggest" aria-autocomplete="list">
+      <input id="q" type="search" placeholder="Nima qidiryapsiz?" autocomplete="off" aria-label="Qidiruv" aria-controls="suggest" aria-autocomplete="list">
       <button id="qBtn" aria-label="Qidirish"><span data-ic="search" data-size="20"></span></button>
       <div class="suggest" id="suggest" hidden></div>
     </div>
-    <nav class="acts">
+    <nav class="acts" aria-label="Asosiy menyu">
+      <button class="act home" id="homeBtn"><span data-ic="home" data-size="22"></span><small>Bosh sahifa</small></button>
       <button class="act" id="accBtn"><span data-ic="user" data-size="22"></span><small id="accLabel">Kirish</small></button>
-      <button class="act" id="messagesBtn" aria-label="Xabarlar"><span class="message-icon" aria-hidden="true">✉</span><small>Xabarlar</small><i id="messageCount" hidden>0</i></button>
+      <button class="act" id="messagesBtn" aria-label="Xabarlar"><span data-ic="mail" data-size="22"></span><small>Xabarlar</small><i id="messageCount" hidden>0</i></button>
       <button class="act" id="favBtn"><span data-ic="heart" data-size="22"></span><small>Sevimlilar</small><i id="favCount" hidden>0</i></button>
       <button class="act" id="cartBtn"><span data-ic="cart" data-size="22"></span><small>Savat</small><i id="cartCount" hidden>0</i></button>
     </nav>

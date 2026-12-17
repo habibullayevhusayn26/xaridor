@@ -69,6 +69,7 @@ const TELEGRAM_SELLER_HOME_BUTTON = "Asosiy menyu";
 const TELEGRAM_CUSTOMER_PRODUCTS_BUTTON = "Mahsulotlar";
 const TELEGRAM_CUSTOMER_SEARCH_BUTTON = "Mahsulot qidirish";
 const TELEGRAM_CUSTOMER_HELP_BUTTON = "Yordam";
+const TELEGRAM_CUSTOMER_ORDERS_BUTTON = "Buyurtmalarim";
 const TELEGRAM_CUSTOMER_SUPPORT_URL = "https://t.me/habibullayev_28";
 const PUBLIC_SITE_URL = env("PUBLIC_SITE_URL").replace(/\/+$/, "");
 const SITE_BASE_URL = PUBLIC_SITE_URL || env("RENDER_EXTERNAL_URL").replace(/\/+$/, "");
@@ -170,9 +171,15 @@ function telegramMessageText(value) {
   text += source.slice(cursor);
   return { text, entities };
 }
-async function tgCall(method, payload, timeout = 10000) {
+const TELEGRAM_TEXT_LIMIT = 4096;
+async function tgCall(method, payload, timeout = 10000, canRetry = true) {
+  const original = payload;
   if (["sendMessage", "editMessageText"].includes(method) && typeof payload?.text === "string") {
     const message = telegramMessageText(payload.text);
+    if (message.text.length > TELEGRAM_TEXT_LIMIT) {
+      message.text = `${message.text.slice(0, TELEGRAM_TEXT_LIMIT - 1)}…`;
+      message.entities = message.entities.filter(entity => entity.offset + entity.length < TELEGRAM_TEXT_LIMIT);
+    }
     payload = {
       ...payload,
       text: message.text,
@@ -187,6 +194,15 @@ async function tgCall(method, payload, timeout = 10000) {
   });
   const d = await r.json().catch(() => ({}));
   if (!r.ok || !d.ok) {
+    const description = String(d.description || "");
+    // Tugma ikki marta bosilganda yoki server uxlab qolganda chiqadigan zararsiz javoblar amalni to'xtatmasin
+    if (method === "editMessageText" && description.includes("message is not modified")) return { ok: true };
+    if (method === "answerCallbackQuery" && /query is too old|query ID is invalid/i.test(description)) return { ok: true };
+    const retryAfter = Number(d.parameters?.retry_after);
+    if (r.status === 429 && canRetry && retryAfter > 0 && retryAfter <= 30) {
+      await new Promise(resolve => setTimeout(resolve, retryAfter * 1000));
+      return tgCall(method, original, timeout, false);
+    }
     const e = new Error(d.description || "HTTP " + r.status);
     e.tgStatus = r.status;
     throw e;
@@ -660,6 +676,39 @@ async function orderTelegramTargets(order, { blockedToAdmin = false } = {}) {
   return [...groups.values()];
 }
 
+function orderStatusKeyboard(type, order) {
+  return {
+    inline_keyboard: STATUSES.map((status, index) => [{
+      ...telegramButton(status, order.status === status ? "✔️" : "⏰"),
+      callback_data: `${type}:${order._id}:${index}`
+    }])
+  };
+}
+// Uzun buyurtma Telegram chegarasidan oshsa, bir nechta xabarga bo'linadi; tugmalar oxirgisida turadi
+async function sendOrderParts(chatId, header, lines, footer, replyMarkup) {
+  const parts = [header];
+  for (const line of lines) {
+    const last = parts.length - 1;
+    if (parts[last].length + line.length + footer.length > 3800) parts.push(line);
+    else parts[last] += `${parts[last] === header || !parts[last] ? "" : "\n"}${line}`;
+  }
+  parts[parts.length - 1] += footer;
+  for (let index = 0; index < parts.length; index++)
+    await tgCall("sendMessage", {
+      chat_id: chatId, text: parts[index], ...(index === parts.length - 1 ? { reply_markup: replyMarkup } : {})
+    });
+}
+// Matn chegarasiga sig'maydigan mahsulotlar soni ko'rsatiladi, buyurtma boshqarish tugmalari saqlanadi
+function fitOrderLines(lines, budget) {
+  let text = "", shown = 0;
+  for (const line of lines) {
+    if (text.length + line.length > budget) break;
+    text += `${text ? "\n" : ""}${line}`;
+    shown++;
+  }
+  return shown < lines.length ? `${text}\n... va yana ${lines.length - shown} ta mahsulot` : text;
+}
+
 async function sendOrderToTelegram(o) {
   if (sending.has(o._id)) return;
   sending.add(o._id);
@@ -668,13 +717,22 @@ async function sendOrderToTelegram(o) {
     for (const target of targets) {
       const current = await orders.findOne({ _id: o._id }, { projection: { tgSentTo: 1 } });
       if (current?.tgSentTo?.includes(target.key)) continue;
-      const lines = target.items.map(item => `• ${item.name} × ${item.q} = ${fmtSum(item.price * item.q)}`).join("\n");
+      const lines = target.items.map(item => `• ${item.name} × ${item.q} = ${fmtSum(item.price * item.q)}`);
       const subtotal = target.items.reduce((sum, item) => sum + item.price * item.q, 0);
       const title = target.kind === "seller"
         ? `Yangi buyurtma ${o._id}\nDo'kon: ${target.storeName}`
         : `Yangi buyurtma ${o._id}`;
-      const text = `${title}\n\n${o.name}\n${o.phone}\n${o.city}, ${o.addr}${orderMapLink(o)}\nTo'lov: ${o.pay}${o.promo ? "\nPromokod: " + o.promo : ""}\n\n${lines}\n\nMahsulotlar jami: ${fmtSum(subtotal)}`;
-      await tgCall("sendMessage", { chat_id: target.chatId, text });
+      const header = `${title}\n\n${o.name}\n${o.phone}${o.phoneVerified ? " (tasdiqlangan)" : ""}\n${o.city}, ${o.addr}${orderMapLink(o)}\nTo'lov: ${o.pay}${o.promo ? "\nPromokod: " + o.promo : ""}\n\n`;
+      const toSeller = target.kind === "seller" && target.key.startsWith("seller:");
+      const replyMarkup = orderStatusKeyboard(toSeller ? "so" : "ord", o);
+      try {
+        await sendOrderParts(target.chatId, header, lines, `\n\nMahsulotlar jami: ${fmtSum(subtotal)}`, replyMarkup);
+      } catch (error) {
+        // Sotuvchi botni bloklagan bo'lsa, buyurtma yo'qolmasligi uchun adminga yuboriladi
+        if (!toSeller || error.tgStatus !== 403) throw error;
+        await sendOrderParts(TG_CHAT, `Sotuvchi botni bloklagan, buyurtmani unga o'zingiz yetkazing.\n\n${header}`, lines,
+          `\n\nMahsulotlar jami: ${fmtSum(subtotal)}`, orderStatusKeyboard("ord", o));
+      }
       await orders.updateOne({ _id: o._id }, { $addToSet: { tgSentTo: target.key } });
     }
     await orders.updateOne({ _id: o._id }, { $set: { tgSent: true } });
@@ -772,7 +830,10 @@ const telegramCustomerKeyboard = {
       telegramButton(TELEGRAM_CUSTOMER_PRODUCTS_BUTTON, "🛒", { style: "success" }),
       telegramButton(TELEGRAM_CUSTOMER_SEARCH_BUTTON, "🔎", { style: "primary" })
     ],
-    [telegramButton(TELEGRAM_CUSTOMER_HELP_BUTTON, "💬", { style: "primary" })]
+    [
+      telegramButton(TELEGRAM_CUSTOMER_ORDERS_BUTTON, "🚚", { style: "primary" }),
+      telegramButton(TELEGRAM_CUSTOMER_HELP_BUTTON, "💬", { style: "primary" })
+    ]
   ],
   resize_keyboard: true,
   is_persistent: true
@@ -782,13 +843,12 @@ const telegramAdminSellerKeyboard = {
   resize_keyboard: true,
   is_persistent: true
 };
-const telegramMenu = () => ({ text: "🫂 Kerakli qidiruv turini tanlang:", reply_markup: telegramKeyboard });
 async function defaultTelegramKeyboard(chatId, fallback) {
-  if (String(chatId) !== TG_ADMIN_ID) return fallback;
   const seller = await sellers.findOne({
     telegramChatId: String(chatId), status: "approved"
   }, { projection: { _id: 1 } });
-  return seller ? telegramAdminSellerKeyboard : fallback;
+  if (String(chatId) === TG_ADMIN_ID) return seller ? telegramAdminSellerKeyboard : telegramKeyboard;
+  return seller ? telegramSellerKeyboard : fallback;
 }
 const telegramSend = async (chatId, text, replyMarkup = null) =>
   tgCall("sendMessage", {
@@ -829,7 +889,7 @@ async function showTelegramCustomerCategories(chatId, messageId = null) {
       url: SITE_BASE_URL, style: "success"
     })]);
   }
-  const replyMarkup = keyboard.length ? { inline_keyboard: keyboard } : telegramCustomerKeyboard;
+  const replyMarkup = keyboard.length || messageId ? { inline_keyboard: keyboard } : telegramCustomerKeyboard;
   const text = categories.length
     ? "🛍 Mahsulot turini tanlang:"
     : "🛍 Hozircha katalogda faol mahsulotlar yo'q.";
@@ -859,7 +919,7 @@ async function showTelegramCustomerProducts(chatId, categoryId, page = 0, messag
     : "🛍 Bu bo'limda hozircha mahsulot yo'q.";
   const keyboard = telegramButtonRows(list.map((product, index) => ({
     text: String(currentPage * pageSize + index + 1),
-    callback_data: `shop:product:${product._id}`
+    callback_data: `shop:product:${product._id}:${categoryId}:${currentPage}`
   })));
   if (currentPage > 0 || currentPage + 1 < pageCount) {
     keyboard.push([
@@ -887,7 +947,7 @@ async function showTelegramCustomerProducts(chatId, categoryId, page = 0, messag
   }
 }
 
-async function showTelegramCustomerProduct(chatId, productId, messageId = null) {
+async function showTelegramCustomerProduct(chatId, productId, messageId = null, backCategory = null, backPage = 0) {
   const product = await products.findOne({ _id: Number(productId), active: true });
   if (!product) {
     const payload = {
@@ -914,7 +974,7 @@ async function showTelegramCustomerProduct(chatId, productId, messageId = null) 
     })]);
   }
   keyboard.push([telegramButton("Bo'limga qaytish", "⬅️", {
-    callback_data: `shop:category:${product.cat}:0`, style: "primary"
+    callback_data: `shop:category:${backCategory || product.cat}:${backPage}`, style: "primary"
   })]);
   const payload = { chat_id: chatId, text, reply_markup: { inline_keyboard: keyboard } };
   if (messageId) await tgCall("editMessageText", { ...payload, message_id: messageId });
@@ -942,8 +1002,9 @@ async function handleTelegramCustomerCallback(callback) {
   const validCategory = parts[1] === "category" && parts.length === 4 &&
     /^\d+$/.test(parts[3]) &&
     (parts[2] === "all" || CATEGORIES.some(category => category.id === parts[2]));
-  const validProduct = parts[1] === "product" && parts.length === 3 &&
-    /^\d{1,12}$/.test(parts[2]) && Number.isSafeInteger(Number(parts[2]));
+  const validProduct = parts[1] === "product" && /^\d{1,12}$/.test(parts[2]) &&
+    (parts.length === 3 || (parts.length === 5 && /^\d{1,6}$/.test(parts[4]) &&
+      (parts[3] === "all" || CATEGORIES.some(category => category.id === parts[3]))));
   const validStaticAction = ["categories", "home"].includes(parts[1]) && parts.length === 2;
   if (!validCategory && !validProduct && !validStaticAction) {
     await tgCall("answerCallbackQuery", {
@@ -953,13 +1014,13 @@ async function handleTelegramCustomerCallback(callback) {
   }
   await tgCall("answerCallbackQuery", { callback_query_id: callback.id });
   if (parts[1] === "categories" && parts.length === 2) {
-    return showTelegramCustomerCategories(chatId);
+    return showTelegramCustomerCategories(chatId, callback.message.message_id);
   }
   if (parts[1] === "category" && parts.length === 4 && /^\d+$/.test(parts[3])) {
     return showTelegramCustomerProducts(chatId, parts[2], Number(parts[3]), callback.message.message_id);
   }
-  if (parts[1] === "product" && parts.length === 3 && /^\d{1,12}$/.test(parts[2])) {
-    return showTelegramCustomerProduct(chatId, parts[2]);
+  if (validProduct) {
+    return showTelegramCustomerProduct(chatId, parts[2], callback.message.message_id, parts[3], Number(parts[4]) || 0);
   }
   if (parts[1] === "home" && parts.length === 2) {
     return tgCall("editMessageText", {
@@ -971,6 +1032,89 @@ async function handleTelegramCustomerCallback(callback) {
       })]] }
     });
   }
+}
+
+const PHONE_VERIFY_TTL_MS = 10 * 60 * 1000;
+const maskPhone = phone => `${phone.slice(0, 6)} *** ** ${phone.slice(-2)}`;
+const telegramSiteButton = () => SITE_BASE_URL
+  ? { inline_keyboard: [[telegramButton("Saytga qaytish", "🛒", { url: SITE_BASE_URL, style: "success" })]] }
+  : null;
+
+// Saytdagi havola bilan kelgan chatni akkauntga bog'laydi; raqam faqat kontakt ulashilgach tasdiqlanadi
+async function startPhoneVerification(message, token) {
+  const chatId = String(message.chat.id);
+  const user = await users.findOneAndUpdate(
+    {
+      phoneVerifyTokenHash: crypto.createHash("sha256").update(token).digest("hex"),
+      phoneVerifyExpiresAt: { $gt: new Date() }, role: "user", blockedAt: { $exists: false }
+    },
+    {
+      $set: { phoneVerifyChatId: chatId, phoneVerifyExpiresAt: new Date(Date.now() + PHONE_VERIFY_TTL_MS) },
+      $unset: { phoneVerifyTokenHash: "" }
+    },
+    { returnDocument: "after" }
+  );
+  if (!user) return telegramSend(chatId, "Tasdiqlash havolasi eskirgan yoki ishlatilgan. Saytdagi Profil bo'limidan yangi havola oling.");
+  // Bitta chatda faqat oxirgi boshlangan tasdiqlash amal qiladi
+  await users.updateMany(
+    { phoneVerifyChatId: chatId, _id: { $ne: user._id } },
+    { $unset: { phoneVerifyChatId: "", phoneVerifyExpiresAt: "" } }
+  );
+  return telegramSend(chatId,
+    `📍 Telefon raqamini tasdiqlash\n\nAkkaunt: ${user.name}\nRaqam: ${maskPhone(user.phone)}\n\nPastdagi tugma orqali raqamingizni ulashing. Agar saytda bu akkauntni o'zingiz ochmagan bo'lsangiz, raqamni ulashmang.`,
+    {
+      keyboard: [[telegramButton("Raqamni ulashish", "✔️", { request_contact: true, style: "success" })]],
+      resize_keyboard: true, one_time_keyboard: true
+    });
+}
+
+async function finishPhoneVerification(message) {
+  const chatId = String(message.chat.id);
+  // Birovning kontaktini yuborib tasdiqlab bo'lmaydi: raqam yuboruvchining o'ziniki bo'lishi shart
+  if (!message.contact.user_id || String(message.contact.user_id) !== String(message.from?.id))
+    return tgCall("sendMessage", { chat_id: chatId, text: "Faqat o'zingizning raqamingizni «Raqamni ulashish» tugmasi orqali yuboring." });
+  const user = await users.findOne({
+    phoneVerifyChatId: chatId, phoneVerifyExpiresAt: { $gt: new Date() }, role: "user", blockedAt: { $exists: false }
+  });
+  if (!user) return telegramSend(chatId, "Tasdiqlash boshlanmagan yoki muddati tugagan. Saytdagi Profil bo'limidan «Telegram orqali tasdiqlash» ni bosing.");
+  if (normPhone(message.contact.phone_number) !== user.phone)
+    return telegramSend(chatId, `Telegram raqamingiz saytdagi raqamga (${maskPhone(user.phone)}) mos kelmadi. Saytda shu Telegram ochilgan raqam bilan ro'yxatdan o'ting.`);
+  await users.updateMany({ telegramChatId: chatId, _id: { $ne: user._id } }, { $unset: { telegramChatId: "" } });
+  await users.updateOne({ _id: user._id }, {
+    $set: { phoneVerifiedAt: user.phoneVerifiedAt || new Date(), telegramChatId: chatId },
+    $unset: { phoneVerifyChatId: "", phoneVerifyExpiresAt: "" }
+  });
+  await telegramSend(chatId, "✔️ Telefon raqamingiz tasdiqlandi!\n\n🔔 Endi buyurtmangiz holati o'zgarsa, shu yerga xabar keladi.");
+  const site = telegramSiteButton();
+  if (site) await tgCall("sendMessage", { chat_id: chatId, text: "Xaridni davom ettirishingiz mumkin:", reply_markup: site });
+}
+
+// Xaridorga Telegram xabari: yuborilmasa ham buyurtma jarayoni to'xtamaydi
+async function notifyCustomer(userId, text) {
+  if (!userId) return;
+  const user = await users.findOne({ _id: userId }, { projection: { telegramChatId: 1 } });
+  if (!user?.telegramChatId) return;
+  try {
+    const site = telegramSiteButton();
+    await tgCall("sendMessage", { chat_id: user.telegramChatId, text, ...(site ? { reply_markup: site } : {}) });
+  } catch (error) {
+    // 403: xaridor botni bloklagan. Uni saytdan qayta ulashi mumkin, raqami tasdiqlanganicha qoladi
+    if (error.tgStatus === 403)
+      await users.updateOne({ _id: userId, telegramChatId: user.telegramChatId }, { $unset: { telegramChatId: "" } });
+    throw error;
+  }
+}
+const notifyCustomerSoon = (userId, text) =>
+  notifyCustomer(userId, text).catch(error => console.warn("Xaridorga Telegram xabari yuborilmadi:", error.message));
+
+async function showTelegramCustomerOrders(chatId) {
+  const user = await users.findOne({ telegramChatId: String(chatId), role: "user" }, { projection: { _id: 1 } });
+  if (!user) return telegramSend(chatId, "Buyurtmalaringizni shu yerda ko'rish uchun saytdagi Profil bo'limidan «Telegram orqali tasdiqlash» ni bosing.", telegramSiteButton());
+  const list = await orders.find({ userId: user._id }).sort({ created: -1 }).limit(5).toArray();
+  if (!list.length) return telegramSend(chatId, "Hozircha buyurtmangiz yo'q.", telegramSiteButton());
+  return telegramSend(chatId, `🚚 So'nggi buyurtmalaringiz:\n\n${list.map(order =>
+    `${order._id} · ${order.status}\n${order.items.map(item => `${item.name} × ${item.q}`).join(", ").slice(0, 200)}\nJami: ${fmtSum(order.total)}`
+  ).join("\n\n")}`);
 }
 
 async function handleTelegramCustomerMessage(message, command, text) {
@@ -992,6 +1136,10 @@ async function handleTelegramCustomerMessage(message, command, text) {
   if (text === TELEGRAM_CUSTOMER_SEARCH_BUTTON || command === "search") {
     telegramCustomerSearches.set(chatId, Date.now() + 10 * 60 * 1000);
     return reply("🔎 Mahsulot nomini yuboring. Bekor qilish uchun /cancel bosing.");
+  }
+  if (text === TELEGRAM_CUSTOMER_ORDERS_BUTTON || command === "orders") {
+    telegramCustomerSearches.delete(chatId);
+    return showTelegramCustomerOrders(chatId);
   }
   if (text === TELEGRAM_CUSTOMER_HELP_BUTTON || command === "support") {
     telegramCustomerSearches.delete(chatId);
@@ -1110,15 +1258,10 @@ function sellerOrderDetails(seller, result) {
   const { order, items } = result;
   const itemText = items.map(item =>
     `• ${item.name} × ${item.q} — ${fmtSum(item.price * item.q)}`
-  ).join("\n");
+  );
   return {
-    text: `🛒 Buyurtma ${order._id}\nDo'kon: ${seller.storeName}\nUmumiy holati: ${order.status}\n\nMijoz: ${order.name}\nTelefon: ${order.phone}\nManzil: ${order.city}, ${order.addr}${orderMapLink(order)}\nTo'lov: ${order.pay}\n\nSizning mahsulotlaringiz:\n${itemText}\n\nEslatma: status o'zgarsa butun buyurtmaga ta'sir qiladi.`,
-    replyMarkup: {
-      inline_keyboard: STATUSES.map((status, index) => [{
-        ...telegramButton(status, order.status === status ? "✔️" : "⏰"),
-        callback_data: `so:${order._id}:${index}`
-      }])
-    }
+    text: `🛒 Buyurtma ${order._id}\nDo'kon: ${seller.storeName}\nUmumiy holati: ${order.status}\n\nMijoz: ${order.name}\nTelefon: ${order.phone}\nManzil: ${order.city}, ${order.addr}${orderMapLink(order)}\nTo'lov: ${order.pay}\n\nSizning mahsulotlaringiz:\n${fitOrderLines(itemText, 2800)}\n\nEslatma: status o'zgarsa butun buyurtmaga ta'sir qiladi.`,
+    replyMarkup: orderStatusKeyboard("so", order)
   };
 }
 
@@ -1306,10 +1449,10 @@ async function showTelegramPromos(chatId, messageId) {
     : "Promokodlar yo'q. Yangi kod qo'shish uchun /addpromo yuboring.";
   const replyMarkup = list.length ? {
     inline_keyboard: list.map(p => [
-      telegramButton(`${p.active ? "O'chirish" : "Yoqish"} · ${p.code}`, "⚡️", { callback_data: `promo:${p.code}:toggle` }),
+      telegramButton(`${p.active ? "To'xtatish" : "Yoqish"} · ${p.code}`, "⚡️", { callback_data: `promo:${p.code}:toggle` }),
       telegramButton("O'chirish", "🏷", { callback_data: `promo:${p.code}:delete`, style: "danger" })
     ])
-  } : telegramKeyboard;
+  } : messageId ? { inline_keyboard: [] } : null;
   if (messageId) {
     await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text, reply_markup: replyMarkup });
   } else {
@@ -1323,7 +1466,7 @@ async function findTelegramUser(query) {
   if (!phone && !USER_CODE_PATTERN.test(code)) return null;
   const user = await users.findOne(
     { role: "user", ...(phone ? { phone } : { userCode: code }) },
-    { projection: { userCode: 1, name: 1, phone: 1, role: 1, created: 1, blockedAt: 1 } }
+    { projection: { userCode: 1, name: 1, phone: 1, role: 1, created: 1, blockedAt: 1, phoneVerifiedAt: 1 } }
   );
   if (!user) return null;
   const [totalOrders, recentOrders] = await Promise.all([
@@ -1339,7 +1482,7 @@ async function findTelegramUser(query) {
   const moreOrders = totalOrders > recentOrders.length ? `\nSo'nggi ${recentOrders.length} ta ko'rsatildi.` : "";
   return {
     user,
-    text: `🫂 Foydalanuvchi ma'lumotlari\nID: ${user.userCode}\nIsm: ${user.name}\nTelefon: ${user.phone}\nRol: ${user.role}\nRo'yxatdan o'tgan: ${user.created ? new Date(user.created).toLocaleString("uz-UZ") : "Noma'lum"}\nSaytdagi holati: ${user.blockedAt ? "Bloklangan" : "Faol"}\nJami buyurtmalar: ${totalOrders}\n\nBuyurtmalar:\n${orderInfo}${moreOrders}`,
+    text: `🫂 Foydalanuvchi ma'lumotlari\nID: ${user.userCode}\nIsm: ${user.name}\nTelefon: ${user.phone} (${user.phoneVerifiedAt ? "tasdiqlangan" : "tasdiqlanmagan"})\nRol: ${user.role}\nRo'yxatdan o'tgan: ${user.created ? new Date(user.created).toLocaleString("uz-UZ") : "Noma'lum"}\nSaytdagi holati: ${user.blockedAt ? "Bloklangan" : "Faol"}\nJami buyurtmalar: ${totalOrders}\n\nBuyurtmalar:\n${orderInfo}${moreOrders}`,
     replyMarkup: {
       inline_keyboard: [
         [telegramButton("Xabar yuborish", "💬", { callback_data: `usr:${user.userCode}:message` })],
@@ -1358,23 +1501,11 @@ async function findTelegramOrder(query) {
   if (!order) return null;
   const itemLines = order.items.map(item => `• ${item.name} × ${item.q} — ${fmtSum(item.price * item.q)}`);
   const header = `🛒 Buyurtma ${order._id}\nHolati: ${order.status}\nSana: ${new Date(order.created).toLocaleString("uz-UZ")}\n\nMijoz: ${order.name}\nTelefon: ${order.phone}\nManzil: ${order.city}, ${order.addr}${orderMapLink(order)}\nTo'lov: ${order.pay}${order.promo ? `\nPromokod: ${order.promo}` : ""}\n\n`;
-  let items = "";
-  let shown = 0;
-  for (const line of itemLines) {
-    if (header.length + items.length + line.length + 100 > 3900) break;
-    items += `${items ? "\n" : ""}${line}`;
-    shown++;
-  }
-  if (shown < itemLines.length) items += `\n... va yana ${itemLines.length - shown} ta mahsulot`;
+  const items = fitOrderLines(itemLines, 3700 - header.length);
   return {
     order,
     text: `${header}${items}\n\nJami: ${fmtSum(order.total)}`,
-    replyMarkup: {
-      inline_keyboard: STATUSES.map((status, index) => [{
-        ...telegramButton(status, order.status === status ? "✔️" : "⏰"),
-        callback_data: `ord:${order._id}:${index}`
-      }])
-    }
+    replyMarkup: orderStatusKeyboard("ord", order)
   };
 }
 
@@ -1605,15 +1736,31 @@ async function changeOrderStatus(id, status) {
   if (status === "Bekor qilindi")
     for (const item of order.items)
       await products.updateOne({ _id: item.id }, { $inc: { stock: item.q, sold: -item.q } });
+  notifyCustomerSoon(order.userId, `🔔 ${order._id} raqamli buyurtmangiz holati: ${status}`);
   return { order: updated };
 }
+
+// Qaytarib bo'lmaydigan amallar ikkinchi tugma bilan tasdiqlanadi
+async function askTelegramConfirm(callback, question, confirmData, backData) {
+  await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: question });
+  await tgCall("editMessageReplyMarkup", {
+    chat_id: callback.message.chat.id, message_id: callback.message.message_id,
+    reply_markup: { inline_keyboard: [
+      [telegramButton(question, "⚡️", { callback_data: confirmData, style: "danger" })],
+      [telegramButton("Yo'q, ortga", "⬅️", { callback_data: backData, style: "primary" })]
+    ] }
+  });
+}
+const CANCEL_STATUS_INDEX = STATUSES.indexOf("Bekor qilindi");
 
 async function handleTelegramCallback(callback) {
   if (String(callback.data || "").startsWith("shop:")) {
     await handleTelegramCustomerCallback(callback);
     return;
   }
-  const [type, id, action] = String(callback.data || "").split(":");
+  const [type, id, action, confirmed] = String(callback.data || "").split(":");
+  const validStatus = action === "back" || (/^\d$/.test(action) && Number(action) < STATUSES.length);
+  const needsCancelConfirm = Number(action) === CANCEL_STATUS_INDEX && confirmed !== "yes";
   if (type === "sp" && (action === "page" || (/^\d+$/.test(id) && ["toggle", "edit", "stock", "image"].includes(action)))) {
     const chatId = String(callback.message?.chat?.id || "");
     const seller = await sellers.findOne({ telegramChatId: chatId, status: "approved" });
@@ -1654,6 +1801,8 @@ async function handleTelegramCallback(callback) {
         await showTelegramSellerProducts(chatId, seller, callback.message.message_id);
       return;
     }
+    // Tugallanmagan admin amali (masalan, ommaviy xabar) sotuvchi javobini o'ziga olib qo'ymasin
+    clearTelegramAdminFlows(chatId);
     if (action === "image") {
       telegramSellerFlows.set(chatId, {
         productId, action, expiresAt: Date.now() + 10 * 60 * 1000
@@ -1673,11 +1822,11 @@ async function handleTelegramCallback(callback) {
       text: action === "edit" ? "Mahsulotni tahrirlash" : "Omborni o'zgartirish"
     });
     await telegramSellerSend(callback.message.chat.id, action === "edit"
-      ? `«${product.name}» ni tahrirlash uchun quyidagi formatda yuboring:\nNomi | Kategoriya ID | Narxi | Eski narxi | Ombor | Tavsif\nKategoriya ID: ${CATEGORIES.map(category => `${category.id} (${category.name})`).join(", ")}\n\nBekor qilish: /cancel`
+      ? `«${product.name}» ni tahrirlash uchun quyidagi formatda yuboring:\nNomi | Kategoriya ID | Narxi | Eski narxi | Ombor | Tavsif\n\nHozirgi qiymat (nusxalab o'zgartiring):\n${product.name} | ${product.cat} | ${product.price} | ${product.old} | ${product.stock} | ${product.descr || ""}\n\nKategoriya ID: ${CATEGORIES.map(category => `${category.id} (${category.name})`).join(", ")}\n\nBekor qilish: /cancel`
       : `«${product.name}» uchun yangi ombor sonini yuboring (0–999999).\n\nBekor qilish: /cancel`);
     return;
   }
-  if (type === "so" && /^XR\d{7}$/.test(id) && /^\d$/.test(action) && Number(action) < STATUSES.length) {
+  if (type === "so" && /^XR\d{7}$/.test(id) && validStatus) {
     const chatId = String(callback.message?.chat?.id || "");
     const seller = await sellers.findOne({ telegramChatId: chatId, status: "approved" });
     if (!seller || String(callback.from?.id) !== String(seller.telegramChatId)) {
@@ -1689,6 +1838,12 @@ async function handleTelegramCallback(callback) {
       await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Buyurtma topilmadi yoki sizga tegishli emas." });
       return;
     }
+    if (action === "back") {
+      await tgCall("answerCallbackQuery", { callback_query_id: callback.id });
+      return showTelegramSellerOrder(chatId, seller, id, callback.message.message_id);
+    }
+    if (needsCancelConfirm)
+      return askTelegramConfirm(callback, "Ha, butun buyurtma bekor qilinsin", `so:${id}:${action}:yes`, `so:${id}:back`);
     const result = await changeOrderStatus(id, STATUSES[Number(action)]);
     await tgCall("answerCallbackQuery", {
       callback_query_id: callback.id, text: result.error || "Butun buyurtma holati yangilandi."
@@ -1720,21 +1875,33 @@ async function handleTelegramCallback(callback) {
     });
     return;
   }
-  if (String(callback.from?.id) !== TG_ADMIN_ID || callback.message?.chat?.type !== "private") {
+  // Buyurtma tugmalari admin guruhida ham ishlaydi, lekin faqat adminning o'zi bosa oladi
+  const inAdminGroup = type === "ord" && String(callback.message?.chat?.id) === String(TG_CHAT);
+  if (String(callback.from?.id) !== TG_ADMIN_ID || (callback.message?.chat?.type !== "private" && !inAdminGroup)) {
     await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Ruxsat yo'q." });
     return;
   }
   if (type === "usr" && USER_CODE_PATTERN.test(id) && action === "message") {
     const chatId = String(callback.message.chat.id);
-    telegramSearches.delete(chatId);
-    telegramPromoFlows.delete(chatId);
+    clearTelegramAdminFlows(chatId);
     telegramMessageFlows.set(chatId, id);
     await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Xabar yuborish rejimi yoqildi." });
     await telegramSend(callback.message.chat.id,
       `Foydalanuvchi ${id} uchun xabarni quyidagi formatda yuboring:\nSarlavha | Xabar matni\n\nBekor qilish uchun /cancel yuboring.`);
     return;
   }
+  if (type === "usr" && USER_CODE_PATTERN.test(id) && action === "back") {
+    await tgCall("answerCallbackQuery", { callback_query_id: callback.id });
+    const info = await findTelegramUser(id);
+    if (info) await tgCall("editMessageText", {
+      chat_id: callback.message.chat.id, message_id: callback.message.message_id,
+      text: info.text, reply_markup: info.replyMarkup
+    });
+    return;
+  }
   if (type === "usr" && USER_CODE_PATTERN.test(id) && action === "reset") {
+    if (confirmed !== "yes")
+      return askTelegramConfirm(callback, "Ha, eski parol bekor qilinsin", `usr:${id}:reset:yes`, `usr:${id}:back`);
     const temporaryPassword = await resetUserPassword(id);
     if (!temporaryPassword) {
       await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Foydalanuvchi topilmadi." });
@@ -1770,12 +1937,13 @@ async function handleTelegramCallback(callback) {
     }
     return;
   }
-  if (type === "ord" && /^XR\d{7}$/.test(id) && /^\d$/.test(action) && Number(action) < STATUSES.length) {
-    const status = STATUSES[Number(action)];
-    const result = await changeOrderStatus(id, status);
+  if (type === "ord" && /^XR\d{7}$/.test(id) && validStatus) {
+    if (needsCancelConfirm)
+      return askTelegramConfirm(callback, "Ha, buyurtma bekor qilinsin", `ord:${id}:${action}:yes`, `ord:${id}:back`);
+    const result = action === "back" ? { order: true } : await changeOrderStatus(id, STATUSES[Number(action)]);
     await tgCall("answerCallbackQuery", {
       callback_query_id: callback.id,
-      text: result.error || "Buyurtma holati yangilandi."
+      ...(action === "back" ? {} : { text: result.error || "Buyurtma holati yangilandi." })
     });
     if (result.order && callback.message) {
       const details = await findTelegramOrder(id);
@@ -1818,8 +1986,12 @@ async function handleTelegramCallback(callback) {
     await sendTelegramBroadcast(chatId, draft);
     return;
   }
-  if (type === "promo" && /^[A-Z0-9_-]{3,24}$/.test(id) && ["toggle", "delete"].includes(action)) {
-    if (action === "delete") {
+  if (type === "promo" && /^[A-Z0-9_-]{3,24}$/.test(id) && ["toggle", "delete", "back"].includes(action)) {
+    if (action === "delete" && confirmed !== "yes")
+      return askTelegramConfirm(callback, `Ha, ${id} o'chirilsin`, `promo:${id}:delete:yes`, `promo:${id}:back`);
+    if (action === "back") {
+      await tgCall("answerCallbackQuery", { callback_query_id: callback.id });
+    } else if (action === "delete") {
       const result = await promos.deleteOne({ code: id });
       await tgCall("answerCallbackQuery", {
         callback_query_id: callback.id,
@@ -1831,13 +2003,18 @@ async function handleTelegramCallback(callback) {
         await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Promokod topilmadi." });
       } else {
         await promos.updateOne({ code: id }, { $set: { active: !promo.active } });
-        await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: promo.active ? "Promokod o'chirildi." : "Promokod yoqildi." });
+        await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: promo.active ? "Promokod to'xtatildi." : "Promokod yoqildi." });
       }
     }
     await showTelegramPromos(callback.message.chat.id, callback.message.message_id);
     return;
   }
   await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Bu tugma eskirgan." });
+}
+
+function clearTelegramAdminFlows(chatId) {
+  for (const flow of [telegramSearches, telegramPromoFlows, telegramMessageFlows,
+    telegramBroadcastFlows, telegramBroadcastDrafts, telegramSellerFlows]) flow.delete(String(chatId));
 }
 
 async function handleTelegramUpdate(update) {
@@ -1852,6 +2029,9 @@ async function handleTelegramUpdate(update) {
   const match = text.match(/^\/([a-z]+)(?:@\w+)?(?:\s+([\s\S]+))?$/i);
   const command = match?.[1].toLowerCase();
   const inlineQuery = match?.[2]?.trim();
+  if (command === "start" && /^verify_[a-f0-9]{48}$/.test(inlineQuery || ""))
+    return startPhoneVerification(message, inlineQuery.slice(7));
+  if (message.contact) return finishPhoneVerification(message);
   if (command === "start" && /^link_[a-f0-9]{48}$/.test(inlineQuery || "")) {
     const sellerReply = (text, replyMarkup = { remove_keyboard: true }) =>
       tgCall("sendMessage", { chat_id: message.chat.id, text, reply_markup: replyMarkup });
@@ -1890,7 +2070,7 @@ async function handleTelegramUpdate(update) {
     TELEGRAM_SELLER_PRODUCT_SEARCH_BUTTON,
     TELEGRAM_SELLER_ORDER_SEARCH_BUTTON,
     TELEGRAM_SELLER_HOME_BUTTON
-  ].includes(text) || ["product", "mahsulot", "order"].includes(command);
+  ].includes(text) || ["product", "mahsulot", "products", "mahsulotlar", "order"].includes(command);
   const adminMenuAction = [
     TELEGRAM_USER_BUTTON,
     TELEGRAM_ORDER_BUTTON,
@@ -1911,25 +2091,22 @@ async function handleTelegramUpdate(update) {
     telegramBroadcastFlows.has(String(message.chat.id));
   if (linkedSeller && (!isTelegramAdmin ||
       sellerMenuAction ||
-      (sellerFlowPending && !adminMenuAction && !adminFlowPending)))
+      (sellerFlowPending && !adminMenuAction && !adminFlowPending))) {
+    if (isTelegramAdmin && sellerMenuAction) clearTelegramAdminFlows(message.chat.id);
     return handleTelegramSellerMessage(message, linkedSeller, command, text);
+  }
   if (String(message.from?.id) !== TG_ADMIN_ID) {
     return handleTelegramCustomerMessage(message, command, text);
   }
   const chatId = String(message.chat.id);
-  if (command) {
-    telegramMessageFlows.delete(chatId);
-    if (command !== "broadcast") {
-      telegramBroadcastFlows.delete(chatId);
-      telegramBroadcastDrafts.delete(chatId);
-    }
-  }
+  // Yangi buyruq yoki menyu tugmasi tugallanmagan amalni bekor qiladi; aks holda tugma matni o'sha amalga tushib qoladi
+  if (command || adminMenuAction) clearTelegramAdminFlows(chatId);
   if (["start", "help"].includes(command)) {
     telegramSearches.delete(String(message.chat.id));
     telegramPromoFlows.delete(String(message.chat.id));
     telegramBroadcastFlows.delete(chatId);
     telegramBroadcastDrafts.delete(chatId);
-    await reply("🫂 Foydalanuvchi va 🛒 buyurtmalarni boshqaring.\n\n🎁 /promos — promokodlar\n/addpromo — yangi kod\n🪙 /report today|week|month — savdo hisoboti\n🔔 /broadcast — barcha userlarga xabar yuborish\n💬 /messagestats — xabar kampaniyalari statistikasi\n/cancel — joriy amalni bekor qilish");
+    await reply("🫂 Foydalanuvchi va 🛒 buyurtmalarni boshqaring.\n\n🎁 /promos — promokodlar\n/addpromo — yangi kod\n/editpromo — kodni tahrirlash\n🔎 /user — foydalanuvchini topish\n🛒 /buyurtma — buyurtmani topish\n🪙 /report today|week|month — savdo hisoboti\n🔔 /broadcast — barcha userlarga xabar yuborish\n💬 /messagestats — xabar kampaniyalari statistikasi\n/cancel — joriy amalni bekor qilish");
     return;
   }
   if (command === "cancel") {
@@ -2069,10 +2246,9 @@ async function handleTelegramUpdate(update) {
     const result = await promos.updateOne({ code }, { $set: { active: action === "ON" } });
     return reply(result.matchedCount ? `${code}: ${action === "ON" ? "faol" : "o'chirilgan"}.` : "Promokod topilmadi.");
   }
-  if (telegramPromoFlows.has(String(message.chat.id))) {
-    telegramPromoFlows.delete(String(message.chat.id));
+  if (telegramPromoFlows.has(chatId)) {
     const parts = text.split(/\s+/);
-    if (![5, 7].includes(parts.length)) return reply("Format noto'g'ri. /addpromo tugmasini bosib, 7 ta maydonni yuboring.");
+    if (![5, 7].includes(parts.length)) return reply("Format noto'g'ri. 7 ta maydonni bitta qatorda qayta yuboring yoki /cancel bosing.\nMisol: BAHOR10 percent 10 2027-03-31 100 1 200000");
     const [code, type, rawValue, rawExpiry, rawLimit, rawUserLimit = "-", rawMinOrder = "-"] = parts;
     const expiresAt = telegramPromoExpiry(rawExpiry);
     let promo;
@@ -2086,6 +2262,7 @@ async function handleTelegramUpdate(update) {
     if (await promos.findOne({ code: promo.code }, { projection: { _id: 1 } }))
       return reply("Bu promokod avvaldan mavjud. Boshqa kod tanlang.");
     await promos.insertOne({ ...promo, active: true, usedCount: 0, created: new Date() });
+    telegramPromoFlows.delete(chatId);
     return reply(`${promo.code} promokodi qo'shildi. ${telegramPromoDetails({ ...promo, active: true, usedCount: 0 })}`);
   }
   if (["user", "search", "qidir"].includes(command)) {
@@ -2117,12 +2294,12 @@ async function handleTelegramUpdate(update) {
     }
     const result = await findTelegramUser(query);
     await telegramSend(message.chat.id, result ? result.text : "Foydalanuvchi topilmadi.",
-      result ? result.replyMarkup : telegramKeyboard);
+      result ? result.replyMarkup : null);
     return;
   }
   const result = await findTelegramOrder(query);
   await telegramSend(message.chat.id, result ? result.text : "Buyurtma topilmadi. Raqam XR1234567 ko'rinishida bo'lishi kerak.",
-    result ? result.replyMarkup : telegramKeyboard);
+    result ? result.replyMarkup : null);
 }
 
 let stopping = false;
@@ -2194,7 +2371,8 @@ async function startAdminLogin(user) {
   return { challengeId };
 }
 const publicUser = u => ({
-  id: u.userCode, name: u.name, phone: u.phone, role: u.role, mustChangePassword: !!u.mustChangePassword
+  id: u.userCode, name: u.name, phone: u.phone, role: u.role, mustChangePassword: !!u.mustChangePassword,
+  phoneVerified: !!u.phoneVerifiedAt, telegramLinked: !!u.telegramChatId
 });
 const sellerOut = seller => ({
   id: String(seller._id), name: seller.name, phone: seller.phone, email: seller.email,
@@ -2332,7 +2510,7 @@ const orderOut = o => ({ id: o._id, name: o.name, phone: o.phone, city: o.city, 
   location: o.location || null, pay: o.pay,
   total: o.total, promo: o.promo, status: o.status,
   items: o.items.map(({ id, name, icon, q, price }) => ({ id, name, icon, q, price })),
-  created: o.created.toISOString(), tgSent: !!o.tgSent });
+  created: o.created.toISOString(), tgSent: !!o.tgSent, phoneVerified: !!o.phoneVerified });
 
 function readProductImage(value) {
   if (typeof value !== "string") throw new Error("Mahsulot rasmi noto'g'ri.");
@@ -2717,6 +2895,20 @@ app.post("/api/auth/change-password", auth(), ah(async (req, res) => {
   res.json({ token: sign(user), user: publicUser(user) });
 }));
 
+app.post("/api/auth/telegram-verify", auth(), ah(async (req, res) => {
+  if (req.user.role !== "user") return res.status(400).json({ error: "Tasdiqlash faqat xaridor akkaunti uchun." });
+  if (req.user.phoneVerifiedAt && req.user.telegramChatId)
+    return res.status(409).json({ error: "Raqamingiz allaqachon tasdiqlangan." });
+  if (!telegramBotUsername)
+    return res.status(503).json({ error: "Telegram bot hozircha tayyor emas. Birozdan so'ng qayta urinib ko'ring." });
+  const rawToken = crypto.randomBytes(24).toString("hex");
+  await users.updateOne({ _id: req.user._id }, { $set: {
+    phoneVerifyTokenHash: crypto.createHash("sha256").update(rawToken).digest("hex"),
+    phoneVerifyExpiresAt: new Date(Date.now() + PHONE_VERIFY_TTL_MS)
+  } });
+  res.json({ botUrl: `https://t.me/${telegramBotUsername}?start=verify_${rawToken}` });
+}));
+
 app.get("/api/me", auth(), (req, res) => res.json(publicUser(req.user)));
 
 // ---- Buyurtmalar ----
@@ -2812,7 +3004,8 @@ app.post("/api/orders", orderLimiter, auth(), ah(async (req, res) => {
   try {
     for (let k = 0; k < 5 && !order; k++) {
       const doc = { _id: "XR" + crypto.randomInt(1000000, 9999999), userId: req.user._id, name, phone, city, addr, location, pay,
-        total, promo: selectedPromo?.code || null, status: STATUSES[0], items, created: new Date(), tgSent: false };
+        total, promo: selectedPromo?.code || null, status: STATUSES[0], items,
+        phoneVerified: !!req.user.phoneVerifiedAt && phone === req.user.phone, created: new Date(), tgSent: false };
       try { await orders.insertOne(doc); order = doc; }
       catch (e) { if (e.code !== 11000) throw e; }
     }
@@ -2825,6 +3018,7 @@ app.post("/api/orders", orderLimiter, auth(), ah(async (req, res) => {
     throw e;
   }
   sendOrderToTelegram(order).catch(e => console.warn("Telegram (qayta uriniladi):", e.message));
+  notifyCustomerSoon(order.userId, `🛒 Buyurtmangiz qabul qilindi: ${order._id}\nJami: ${fmtSum(order.total)}\n\nHolati o'zgarsa, shu yerga yozamiz.`);
   res.json(orderOut(order));
 }));
 
@@ -3250,6 +3444,7 @@ app.use("/api/seller", sellerRouter);
 app.use("/api/admin", admin);
 
 app.use("/api", (req, res) => res.status(404).json({ error: "Topilmadi." }));
+app.use("/fonts", express.static(path.join(__dirname, "public", "fonts"), { maxAge: "365d", immutable: true }));
 app.use(express.static(path.join(__dirname, "public")));
 app.use((err, req, res, next) => {
   console.error(err);
@@ -3313,6 +3508,9 @@ async function main() {
   searchCache = db.collection("searchCache");
   await Promise.all([
     users.createIndex({ phone: 1 }, { unique: true }),
+    users.createIndex({ telegramChatId: 1 }, { unique: true, sparse: true }),
+    users.createIndex({ phoneVerifyTokenHash: 1 }, { sparse: true }),
+    users.createIndex({ phoneVerifyChatId: 1 }, { sparse: true }),
     sellers.createIndex({ email: 1 }, { unique: true }),
     sellers.createIndex({ phone: 1 }, { unique: true }),
     sellers.createIndex({ telegramChatId: 1 }, { unique: true, sparse: true }),
