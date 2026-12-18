@@ -1,5 +1,5 @@
 "use strict";
-/* Xaridor Telegram Mini App — faqat xaridorlar uchun.
+/* Xaridor Telegram Mini App — xarid qilish uchun (admin va sotuvchi ham oddiy xaridor sifatida kiradi).
    Kirish: Telegram initData → /api/tg/session (server imzoni tekshiradi) → sayt tokeni.
    Mahsulot, qidiruv, buyurtma — saytning mavjud API lari orqali. */
 const tg = window.Telegram?.WebApp;
@@ -570,23 +570,52 @@ function renderCheckout(page) {
   $("#placeOrder", dock).onclick = () => placeOrder(page, dock);
 }
 
+// Leaflet o'z saytimizdan (public/vendor/leaflet) yuklanadi: tashqi CDN Telegram ichida sekin yoki bloklangan bo'lishi mumkin.
 let leafletLoading = null;
 function loadLeaflet() {
   if (window.L) return Promise.resolve(window.L);
   if (leafletLoading) return leafletLoading;
-  const style = document.createElement("link");
-  style.rel = "stylesheet";
-  style.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
-  document.head.append(style);
+  if (!document.getElementById("leafletStyle")) {
+    const style = document.createElement("link");
+    style.id = "leafletStyle";
+    style.rel = "stylesheet";
+    style.href = "/vendor/leaflet/leaflet.css";
+    document.head.append(style);
+  }
   leafletLoading = new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
-    script.onload = () => resolve(window.L);
-    script.onerror = () => { leafletLoading = null; reject(new Error("Xaritani yuklab bo'lmadi")); };
+    const fail = () => { script.remove(); leafletLoading = null; reject(new Error("Xaritani yuklab bo'lmadi")); };
+    const timer = setTimeout(fail, 20000);
+    script.src = "/vendor/leaflet/leaflet.js";
+    script.onload = () => { clearTimeout(timer); window.L ? resolve(window.L) : fail(); };
+    script.onerror = () => { clearTimeout(timer); fail(); };
     document.head.append(script);
   });
   return leafletLoading;
 }
+// Xarita kataklari (kalitsiz): OpenStreetMap; u xato bersa yoki 8 soniyada yuklanmasa — Esri.
+const TILE_SOURCES = [
+  { url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", maxNativeZoom: 19, attribution: "&copy; OpenStreetMap" },
+  { url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+    maxNativeZoom: 18, attribution: "Tiles &copy; Esri" }
+];
+function addTiles(L, map, index = 0, onFail) {
+  const source = TILE_SOURCES[index];
+  const layer = L.tileLayer(source.url, { maxZoom: 19, maxNativeZoom: source.maxNativeZoom, attribution: source.attribution });
+  let loaded = 0, failed = 0, done = false;
+  const next = () => {
+    if (done || loaded || !map.getContainer().isConnected) return;
+    done = true;
+    map.removeLayer(layer);
+    if (TILE_SOURCES[index + 1]) addTiles(L, map, index + 1, onFail); else onFail?.();
+  };
+  layer.on("tileload", () => { loaded++; });
+  layer.on("tileerror", () => { if (++failed >= 3) next(); });
+  setTimeout(next, 8000);
+  layer.addTo(map);
+}
+const pinIcon = L => L.divIcon({ className: "map-pin", iconSize: [34, 44], iconAnchor: [17, 42],
+  html: `<span>${ic("pin", 20)}</span>` });
 let checkoutMap = null, checkoutMarker = null, geocodeSeq = 0;
 async function initMap(page) {
   const element = $("#map", page);
@@ -594,16 +623,22 @@ async function initMap(page) {
     const L = await loadLeaflet();
     if (!element.isConnected) return;
     const c = state.checkout;
+    if (checkoutMap) { checkoutMap.remove(); checkoutMap = null; }
     checkoutMap = L.map(element, { zoomControl: false, attributionControl: true })
       .setView(c.lat ? [c.lat, c.lng] : [40.38, 71.78], c.lat ? 16 : 12);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19, attribution: "&copy; OpenStreetMap"
-    }).addTo(checkoutMap);
-    checkoutMarker = c.lat ? L.marker([c.lat, c.lng]).addTo(checkoutMap) : null;
+    addTiles(L, checkoutMap, 0, () => {
+      $("#mapHint", page).textContent = "Xarita rasmlari yuklanmadi. «Joylashuvim» tugmasini bosing yoki manzilni yozing.";
+    });
+    checkoutMarker = c.lat ? L.marker([c.lat, c.lng], { icon: pinIcon(L) }).addTo(checkoutMap) : null;
     checkoutMap.on("click", event => selectPoint(page, event.latlng.lat, event.latlng.lng));
-    setTimeout(() => checkoutMap?.invalidateSize(), 500);
+    // Sahifa o'ngdan siljib kirayotganda o'lcham o'zgaradi — xaritani qayta o'lchaymiz
+    const map = checkoutMap;
+    const resize = () => { if (map === checkoutMap) map.invalidateSize(); };
+    [100, 400, 700, 1200].forEach(ms => setTimeout(resize, ms));
+    page.addEventListener("transitionend", resize, { once: true });
+    if (window.ResizeObserver) new ResizeObserver(resize).observe(element);
   } catch (error) {
-    $("#mapHint", page).textContent = `${error.message}. «Joylashuvim» tugmasidan foydalaning.`;
+    $("#mapHint", page).textContent = `${error.message}. «Joylashuvim» tugmasini bosing yoki manzilni yozing.`;
   }
 }
 function selectPoint(page, lat, lng) {
@@ -613,7 +648,7 @@ function selectPoint(page, lat, lng) {
   haptic("light");
   if (checkoutMap && window.L) {
     if (checkoutMarker) checkoutMarker.setLatLng([c.lat, c.lng]);
-    else checkoutMarker = window.L.marker([c.lat, c.lng]).addTo(checkoutMap);
+    else checkoutMarker = window.L.marker([c.lat, c.lng], { icon: pinIcon(window.L) }).addTo(checkoutMap);
   }
   $("#mapHint", page).textContent = "Nuqta tanlandi. Manzil aniqlanmoqda...";
   reverseGeocode(page, c.lat, c.lng);
@@ -820,8 +855,6 @@ async function boot() {
   try {
     await startSession();
   } catch (error) {
-    if (error.data?.staff) return centerScreen("Faqat xaridorlar uchun",
-      "Admin va sotuvchilar do'konni bot menyusi va saytdagi kabinet orqali boshqaradi.", { text: "Yopish", action: () => tg.close() });
     return centerScreen("Kirib bo'lmadi", error.message, { text: "Qayta urinish", action: () => location.reload() });
   }
   try { await loadProducts(); }

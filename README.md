@@ -45,7 +45,8 @@ Google akkaunt emailni o'zi tekshiradi; sayt Google parolini so'ramaydi va tasdi
 8. Rasmlar yuklashdan oldin brauzerda kichraytiriladi (mahsulot 1000px, slayd 1600px) va xaridor brauzerida saqlanadi.
 
 ## 4. Telegram
-- Xaridorlar `/start` bilan mahsulotlar katalogi, nom bo'yicha qidiruv va yordam menyusini oladi. Katalog va qidiruv natijalari raqamlangan inline tugmalar bilan ko'rsatiladi; mahsulot tanlanganda tafsiloti chiqadi va "Saytda sotib olish" aniq mahsulot sahifasini ochadi. Sayt manzili `.env` dagi ixtiyoriy `PUBLIC_SITE_URL` dan, Render'da esa `RENDER_EXTERNAL_URL` dan olinadi. Xaridor menyusida admin yoki sotuvchi amallari ko'rsatilmaydi.
+- Xaridorlar `/start` bilan mahsulotlar katalogi, nom bo'yicha qidiruv va yordam menyusini oladi. Katalog va qidiruv natijalari raqamlangan inline tugmalar bilan ko'rsatiladi; mahsulot tanlanganda tafsiloti chiqadi va "Saytda sotib olish" aniq mahsulot sahifasini ochadi. Sayt manzili `.env` dagi ixtiyoriy `PUBLIC_SITE_URL` dan, Render'da esa `RENDER_EXTERNAL_URL` dan olinadi. Oddiy xaridor menyusida admin yoki sotuvchi amallari ko'rsatilmaydi.
+- Admin va sotuvchilar ham botdan oddiy xaridordek foydalanadi: `/start` hammaga bir xil do'kon menyusini ochadi, faqat menyu oxirida **Admin bo'limi** (admin uchun) yoki **Sotuvchi bo'limi** (sotuvchi uchun; ikkalasi bo'lsa ikkalasi) tugmasi turadi. Bo'lim ichida menyu oxiridagi **Do'kon menyusi** tugmasi xaridor menyusiga qaytaradi. Do'kon menyusida yozilgan oddiy matn mahsulot qidiruvi deb olinadi; admin buyruqlari (`/report`, `/promos`, `/user` va h.k.) va bo'lim tugmalari istalgan payt ishlaydi.
 - Telegram Bot API 9.4+ qo'llaydigan `icon_custom_emoji_id` va `style` maydonlari Reply hamda inline tugmalarda ishlatiladi. Ranglar sayt palitrasiga mos: asosiy amal (Mahsulotlar, Saytda xarid qilish) anor qizili, tasdiq yashil, qolgan tugmalar saytdagi oq tugmalar kabi rangsiz; ko'k rang ishlatilmaydi.
 - Server ishga tushganda bot profilini saytga moslaydi: nom, qisqa va to'liq tavsif, buyruqlar menyusi (xaridor va admin uchun alohida) hamda `assets/bot-avatar.jpg` avatari (sayt logotipi va atlas naqshi). Telegram limitlari sababli ular faqat matn yoki rasm o'zgarganda qayta yuboriladi.
 - Bot xabarlari va tugmalaridagi emojilar sayt ikonlari uslubida (anor fon, za'faron chiziq): `assets/bot-emoji/*.png` (100×100). Server ulardan botning o'z custom emoji to'plamini yaratadi (egasi `TG_ADMIN_ID`) va ID larni bazada saqlaydi; rasm o'zgarsa yangi to'plam yaratilib, eskisi o'chiriladi. To'plam hali tayyor bo'lmasa oddiy emojilar ko'rinadi.
@@ -70,10 +71,11 @@ Google akkaunt emailni o'zi tekshiradi; sayt Google parolini so'ramaydi va tasdi
 - Botda buyurtmani bekor qilish, parolni yangilash va promokodni o'chirish ikkinchi tugma bilan tasdiqlanadi. Sotuvchi botni bloklagan bo'lsa, uning buyurtmasi `TG_CHAT_ID` ga keladi.
 
 ### Mini App (`/tg/`)
-- Faqat xaridorlar uchun: bot menyusidagi **Do'kon** tugmasi, `/start` dagi va mahsulot kartasidagi "Sotib olish" tugmalari Mini App'ni ochadi. Admin (`TG_ADMIN_ID`) va sotuvchilar ochsa "faqat xaridorlar uchun" ekrani chiqadi; ularning chatida menyu tugmasi buyruqlar ro'yxati bo'lib qoladi.
+- Bot menyusidagi **Do'kon** tugmasi, `/start` dagi va mahsulot kartasidagi "Sotib olish" tugmalari Mini App'ni ochadi. Admin va sotuvchilar ham undan oddiy xaridor sifatida foydalanadi (menyu tugmasi hammada bir xil).
 - Mini App faqat sayt manzili `https://` bo'lganda yoqiladi (Render'da avtomatik). Dizayn iOS "Liquid Glass" uslubida: shisha qatlamlar, katta sarlavhalar, suzuvchi tab bar (Do'kon, Qidiruv, Savat, Buyurtmalar), Telegramdan olingan yorug'/qorong'i mavzu, haptik javob.
 - Kirish: ilova Telegram `initData` ni `POST /api/tg/session` ga yuboradi, server imzoni bot tokeni bilan tekshiradi (24 soat amal qiladi) va saytning odatiy tokenini beradi. Parol so'ralmaydi.
 - Buyurtma va buyurtmalar tarixi uchun xaridor Telegram raqamini bir marta ulashadi: saytda shu raqamli akkaunt bo'lsa unga ulanadi, bo'lmasa yangi akkaunt ochiladi (faqat +998 raqamlar). Savat, promokod, xaritadan manzil tanlash va to'lov usuli saytdagi `/api/orders` qoidalari bilan ishlaydi.
+- Xarita (sayt va Mini App): Leaflet 1.9.4 tashqi CDN dan emas, `public/vendor/leaflet/` dan yuklanadi (BSD-2 litsenziya). Kataklar OpenStreetMap dan olinadi; u xato bersa yoki 8 soniyada yuklanmasa, avtomatik Esri xaritasiga o'tiladi.
 - `/tg` sahifalari Telegram ichida iframe'da ochilishi uchun `frame-ancestors` CSP bilan beriladi; qolgan sahifalarda `X-Frame-Options: DENY` saqlanadi.
 
 ## 5. Sayt qidiruvi

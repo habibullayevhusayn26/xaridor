@@ -494,6 +494,30 @@ function destroyCheckoutMap() {
   checkoutMap = null;
 }
 
+// Xarita kataklari (kalitsiz): OpenStreetMap; u xato bersa yoki 8 soniyada yuklanmasa — Esri.
+const MAP_TILES = [
+  { url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png", maxNativeZoom: 19,
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors' },
+  { url: "https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}",
+    maxNativeZoom: 18, attribution: "Tiles &copy; Esri" }
+];
+function addMapTiles(L, map, index) {
+  const source = MAP_TILES[index];
+  const layer = L.tileLayer(source.url, { maxZoom: 19, maxNativeZoom: source.maxNativeZoom, attribution: source.attribution });
+  let loaded = 0, failed = 0, done = false;
+  const next = () => {
+    if (done || loaded || !MAP_TILES[index + 1] || !map.getContainer().isConnected) return;
+    done = true;
+    map.removeLayer(layer);
+    addMapTiles(L, map, index + 1);
+  };
+  layer.on("tileload", () => { loaded++; });
+  layer.on("tileerror", () => { if (++failed >= 3) next(); });
+  setTimeout(next, 8000);
+  layer.addTo(map);
+}
+
+// Leaflet o'z saytimizdan (public/vendor/leaflet) yuklanadi — tashqi CDN ga bog'liq emas.
 function loadLeaflet() {
   if (window.L) return Promise.resolve(window.L);
   if (leafletLoad) return leafletLoad;
@@ -501,12 +525,12 @@ function loadLeaflet() {
     const style = document.createElement("link");
     style.id = "leafletStyle";
     style.rel = "stylesheet";
-    style.href = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.css";
+    style.href = "/vendor/leaflet/leaflet.css";
     document.head.append(style);
   }
   leafletLoad = new Promise((resolve, reject) => {
     const script = document.createElement("script");
-    script.src = "https://unpkg.com/leaflet@1.9.4/dist/leaflet.js";
+    script.src = "/vendor/leaflet/leaflet.js";
     script.onload = () => resolve(window.L);
     script.onerror = () => {
       script.remove();
@@ -604,10 +628,7 @@ function initCheckoutMap(form) {
   loadLeaflet().then(L => {
     if (!mapElement.isConnected || $("#modal").hidden) return;
     checkoutMap = L.map(mapElement).setView([40.38, 71.78], 11);
-    L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-      maxZoom: 19,
-      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
-    }).addTo(checkoutMap);
+    addMapTiles(L, checkoutMap, 0);
     checkoutMap.on("click", event => selectPoint(event.latlng));
     requestAnimationFrame(() => checkoutMap?.invalidateSize());
   }).catch(error => {

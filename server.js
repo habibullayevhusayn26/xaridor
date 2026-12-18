@@ -70,6 +70,10 @@ const TELEGRAM_CUSTOMER_PRODUCTS_BUTTON = "Mahsulotlar";
 const TELEGRAM_CUSTOMER_SEARCH_BUTTON = "Qidirish";
 const TELEGRAM_CUSTOMER_HELP_BUTTON = "Yordam";
 const TELEGRAM_CUSTOMER_ORDERS_BUTTON = "Buyurtmalarim";
+// Admin va sotuvchi ham botdan oddiy xaridordek foydalanadi; o'z bo'limiga menyu oxiridagi tugma orqali o'tadi
+const TELEGRAM_ADMIN_SECTION_BUTTON = "Admin bo'limi";
+const TELEGRAM_SELLER_SECTION_BUTTON = "Sotuvchi bo'limi";
+const TELEGRAM_SHOP_MENU_BUTTON = "Do'kon menyusi";
 const TELEGRAM_CUSTOMER_SUPPORT_URL = "https://t.me/habibullayev_28";
 const PUBLIC_SITE_URL = env("PUBLIC_SITE_URL").replace(/\/+$/, "");
 const SITE_BASE_URL = PUBLIC_SITE_URL || env("RENDER_EXTERNAL_URL").replace(/\/+$/, "");
@@ -928,25 +932,38 @@ const telegramCustomerKeyboard = {
   is_persistent: true,
   input_field_placeholder: "Mahsulot nomini yozing yoki menyudan tanlang"
 };
-const telegramAdminSellerKeyboard = {
-  keyboard: [
-    ...telegramKeyboard.keyboard,
-    [
-      telegramButton(TELEGRAM_SELLER_PRODUCTS_BUTTON, "🛍"),
-      telegramButton(TELEGRAM_SELLER_PRODUCT_SEARCH_BUTTON, "🆔"),
-      telegramButton(TELEGRAM_SELLER_ORDER_SEARCH_BUTTON, "🏪")
-    ]
-  ],
-  resize_keyboard: true,
-  is_persistent: true,
-  input_field_placeholder: "Admin panel va do'koningiz"
-};
+// Xodim chatining joriy bo'limi: "admin" | "seller"; yozuv yo'q bo'lsa — do'kon (xaridor menyusi).
+// Server qayta ishga tushsa do'kon menyusidan boshlanadi; bo'lim tugmalari matni bo'yicha baribir taniladi.
+const telegramChatModes = new Map();
+const telegramSectionButtons = (isAdmin, isSeller) => [
+  ...(isAdmin ? [telegramButton(TELEGRAM_ADMIN_SECTION_BUTTON, "📊")] : []),
+  ...(isSeller ? [telegramButton(TELEGRAM_SELLER_SECTION_BUTTON, "🏪")] : [])
+];
+const telegramStaffKeyboards = new Map();
+function telegramStaffKeyboard(section, isAdmin, isSeller) {
+  const key = `${section}:${isAdmin}:${isSeller}`;
+  if (telegramStaffKeyboards.has(key)) return telegramStaffKeyboards.get(key);
+  const back = telegramButton(TELEGRAM_SHOP_MENU_BUTTON, "⬅️");
+  let keyboard;
+  if (section === "admin")
+    keyboard = { ...telegramKeyboard, keyboard: [...telegramKeyboard.keyboard, [back, ...telegramSectionButtons(false, isSeller)]] };
+  else if (section === "seller")
+    keyboard = { ...telegramSellerKeyboard, keyboard: [...telegramSellerKeyboard.keyboard, [back, ...telegramSectionButtons(isAdmin, false)]] };
+  else
+    keyboard = { ...telegramCustomerKeyboard, keyboard: [...telegramCustomerKeyboard.keyboard, telegramSectionButtons(isAdmin, isSeller)] };
+  telegramStaffKeyboards.set(key, keyboard);
+  return keyboard;
+}
 async function defaultTelegramKeyboard(chatId, fallback) {
   const seller = await sellers.findOne({
     telegramChatId: String(chatId), status: "approved"
   }, { projection: { _id: 1 } });
-  if (String(chatId) === TG_ADMIN_ID) return seller ? telegramAdminSellerKeyboard : telegramKeyboard;
-  return seller ? telegramSellerKeyboard : fallback;
+  const isAdmin = String(chatId) === TG_ADMIN_ID;
+  if (!isAdmin && !seller) return fallback;
+  const mode = telegramChatModes.get(String(chatId));
+  if (mode === "admin" && isAdmin) return telegramStaffKeyboard("admin", isAdmin, !!seller);
+  if (mode === "seller" && seller) return telegramStaffKeyboard("seller", isAdmin, true);
+  return telegramStaffKeyboard("shop", isAdmin, !!seller);
 }
 const telegramSend = async (chatId, text, replyMarkup = null) =>
   tgCall("sendMessage", {
@@ -1008,7 +1025,8 @@ async function showTelegramCustomerCategories(chatId, messageId = null) {
       ? telegramButton("Ilovada ochish", "🛒", { web_app: { url: TELEGRAM_MINI_APP_URL }, style: "success" })
       : telegramButton("Saytni ochish", "🌐", { url: SITE_BASE_URL, style: "success" })]);
   }
-  const replyMarkup = keyboard.length || messageId ? { inline_keyboard: keyboard } : telegramCustomerKeyboard;
+  const replyMarkup = keyboard.length || messageId ? { inline_keyboard: keyboard }
+    : await defaultTelegramKeyboard(chatId, telegramCustomerKeyboard);
   const text = categories.length
     ? "🛍 <b>Katalog</b>\n\nQaysi bo'limni ko'ramiz? Bo'limni tanlang yoki barcha mahsulotlarni oching.\n\n" +
       "🚚 <i>Farg'ona bo'ylab 1 kunda yetkazamiz · 200 000 so'mdan bepul</i>"
@@ -1235,8 +1253,6 @@ async function finishPhoneVerification(message) {
 // buni finishPhoneVerification tekshiradi). Shu raqamli akkaunt bo'lsa unga ulanadi, bo'lmasa yangi xaridor ochiladi.
 async function linkTelegramCustomer(message) {
   const chatId = String(message.chat.id);
-  if (await isTelegramStaff(chatId))
-    return telegramSend(chatId, "ℹ️ Mini ilova faqat xaridorlar uchun. Siz bot menyusi orqali ishlaysiz.");
   const phone = normPhone(message.contact.phone_number);
   if (!phone) return telegramSend(chatId,
     "⚠️ <b>Raqamni qabul qilib bo'lmadi</b>\n\nHozircha faqat <code>+998</code> raqamlar qo'llab-quvvatlanadi.");
@@ -1271,7 +1287,7 @@ async function linkTelegramCustomer(message) {
   return telegramSend(chatId,
     `✔️ <b>Raqamingiz tasdiqlandi!</b>\n\n👤 ${tgEsc(user.name)}\n📞 <code>${maskPhone(phone)}</code>\n\n` +
     "🛍 Mini ilovaga qayting — endi buyurtma berishingiz mumkin.",
-    telegramMiniAppButton("Do'konni ochish") || telegramCustomerKeyboard);
+    telegramMiniAppButton("Do'konni ochish") || null);
 }
 
 // Mini App faqat HTTPS manzilda ochiladi (Telegram talabi)
@@ -1414,7 +1430,8 @@ async function telegramCustomerSearch(query) {
 
 async function handleTelegramCustomerMessage(message, command, text) {
   const chatId = String(message.chat.id);
-  const reply = (body, markup = telegramCustomerKeyboard) =>
+  // Klaviatura berilmasa telegramSend chatga mos menyuni qo'yadi (xodimda — oxirida bo'lim tugmasi bilan)
+  const reply = (body, markup = null) =>
     telegramSend(chatId, body, markup);
   if (["start", "help"].includes(command)) {
     telegramCustomerSearches.delete(chatId);
@@ -2454,8 +2471,8 @@ async function handleTelegramUpdate(update) {
       );
       if (!seller) return sellerReply("⚠️ <b>Havola ishlamadi</b>\n\nUlash kodi eskirgan, ishlatilgan yoki arizangiz hali tasdiqlanmagan. Saytdagi sotuvchi kabinetidan yangi havola oling.");
       return sellerReply(
-        (await tgCall("setChatMenuButton", { chat_id: message.chat.id, menu_button: { type: "commands" } }).catch(() => null),
-        `✔️ <b>Telegram ulandi!</b>\n\n🏪 ${tgEsc(seller.storeName)} do'konining yangi buyurtmalari endi shu chatga keladi.\n\nPastdagi menyu orqali mahsulot va buyurtmalaringizni boshqaring.`),
+        (telegramChatModes.set(String(message.chat.id), "seller"),
+        `✔️ <b>Telegram ulandi!</b>\n\n🏪 ${tgEsc(seller.storeName)} do'konining yangi buyurtmalari endi shu chatga keladi.\n\nPastdagi menyu orqali mahsulot va buyurtmalaringizni boshqaring. Oddiy xaridor menyusi — «${TELEGRAM_SHOP_MENU_BUTTON}» tugmasida.`),
         await defaultTelegramKeyboard(message.chat.id, telegramSellerKeyboard)
       );
     } catch (error) {
@@ -2468,13 +2485,19 @@ async function handleTelegramUpdate(update) {
     status: "approved"
   });
   const isTelegramAdmin = String(message.from?.id) === TG_ADMIN_ID;
-  const sellerMenuAction = [
+  const chatId = String(message.chat.id);
+  if (!linkedSeller && !isTelegramAdmin) {
+    telegramChatModes.delete(chatId);
+    return handleTelegramCustomerMessage(message, command, text);
+  }
+  // Xodim: do'kon menyusi (oddiy xaridor kabi) + menyu oxirida "Admin bo'limi" / "Sotuvchi bo'limi"
+  const sellerButton = [
     TELEGRAM_SELLER_PRODUCTS_BUTTON,
     TELEGRAM_SELLER_PRODUCT_SEARCH_BUTTON,
     TELEGRAM_SELLER_ORDER_SEARCH_BUTTON,
     TELEGRAM_SELLER_HOME_BUTTON
-  ].includes(text) || ["product", "mahsulot", "products", "mahsulotlar", "order"].includes(command);
-  const adminMenuAction = [
+  ].includes(text);
+  const adminButton = [
     TELEGRAM_USER_BUTTON,
     TELEGRAM_ORDER_BUTTON,
     TELEGRAM_PROMOS_BUTTON,
@@ -2482,35 +2505,58 @@ async function handleTelegramUpdate(update) {
     TELEGRAM_REPORT_BUTTON,
     TELEGRAM_MESSAGE_STATS_BUTTON,
     TELEGRAM_BROADCAST_BUTTON
-  ].includes(text) || [
-    "start", "help", "cancel", "report", "messagestats", "xabarstatistika",
-    "broadcast", "promos", "promokodlar", "addpromo", "promokod", "editpromo",
-    "promo", "user", "search", "qidir", "buyurtma"
+  ].includes(text);
+  const adminCommand = [
+    "report", "messagestats", "xabarstatistika", "broadcast", "promos", "promokodlar",
+    "addpromo", "promokod", "editpromo", "promo", "user", "qidir", "buyurtma"
   ].includes(command);
-  const sellerFlowPending = telegramSellerFlows.has(String(message.chat.id));
-  const adminFlowPending = telegramSearches.has(String(message.chat.id)) ||
-    telegramPromoFlows.has(String(message.chat.id)) ||
-    telegramMessageFlows.has(String(message.chat.id)) ||
-    telegramBroadcastFlows.has(String(message.chat.id));
-  if (linkedSeller && (!isTelegramAdmin ||
-      sellerMenuAction ||
-      (sellerFlowPending && !adminMenuAction && !adminFlowPending))) {
-    if (isTelegramAdmin && sellerMenuAction) clearTelegramAdminFlows(message.chat.id);
-    return handleTelegramSellerMessage(message, linkedSeller, command, text);
+  const sellerCommand = ["product", "mahsulot", "mahsulotlar", "order"].includes(command);
+  const sellerFlowPending = telegramSellerFlows.has(chatId);
+  const adminFlowPending = telegramSearches.has(chatId) || telegramPromoFlows.has(chatId) ||
+    telegramMessageFlows.has(chatId) || telegramBroadcastFlows.has(chatId);
+  let mode = telegramChatModes.get(chatId);
+  if ((mode === "admin" && !isTelegramAdmin) || (mode === "seller" && !linkedSeller)) {
+    telegramChatModes.delete(chatId);
+    mode = undefined;
   }
-  if (String(message.from?.id) !== TG_ADMIN_ID) {
+  if (command === "cancel") {
+    clearTelegramAdminFlows(chatId);
+    telegramCustomerSearches.delete(chatId);
+    return reply("❌ Joriy amal bekor qilindi.");
+  }
+  const shopAction = command === "start" || text === TELEGRAM_SHOP_MENU_BUTTON || [
+    TELEGRAM_CUSTOMER_PRODUCTS_BUTTON, TELEGRAM_CUSTOMER_SEARCH_BUTTON, "Mahsulot qidirish",
+    TELEGRAM_CUSTOMER_ORDERS_BUTTON, TELEGRAM_CUSTOMER_HELP_BUTTON
+  ].includes(text);
+  if (shopAction) {
+    clearTelegramAdminFlows(chatId);
+    telegramChatModes.delete(chatId);
+    if (text === TELEGRAM_SHOP_MENU_BUTTON)
+      return reply("🛍 <b>Do'kon menyusi</b>\n\nMahsulotlarni ko'ring, qidiring va buyurtma bering — oddiy xaridor kabi.\n\n" +
+        `<i>Boshqaruvga qaytish uchun menyu oxiridagi «${isTelegramAdmin ? TELEGRAM_ADMIN_SECTION_BUTTON : TELEGRAM_SELLER_SECTION_BUTTON}» tugmasini bosing.</i>`);
     return handleTelegramCustomerMessage(message, command, text);
   }
-  const chatId = String(message.chat.id);
+  let section = mode;
+  if (isTelegramAdmin && (text === TELEGRAM_ADMIN_SECTION_BUTTON || adminButton || adminCommand)) section = "admin";
+  else if (linkedSeller && (text === TELEGRAM_SELLER_SECTION_BUTTON || sellerButton || sellerCommand)) section = "seller";
+  else if (!command && isTelegramAdmin && adminFlowPending) section = "admin";
+  else if (!command && linkedSeller && sellerFlowPending) section = "seller";
+  if (section) telegramChatModes.set(chatId, section);
+  // Do'kon rejimi: oddiy matn — mahsulot qidiruvi, /help /products /search /orders /support — xaridor menyusi
+  if (!section) return handleTelegramCustomerMessage(message, command, text);
+  if (section === "seller") {
+    if (text === TELEGRAM_SELLER_SECTION_BUTTON) {
+      clearTelegramAdminFlows(chatId);
+      return handleTelegramSellerMessage(message, linkedSeller, "start", text);
+    }
+    if (isTelegramAdmin && (sellerButton || sellerCommand)) clearTelegramAdminFlows(chatId);
+    return handleTelegramSellerMessage(message, linkedSeller, command, text);
+  }
   // Yangi buyruq yoki menyu tugmasi tugallanmagan amalni bekor qiladi; aks holda tugma matni o'sha amalga tushib qoladi
-  if (command || adminMenuAction) clearTelegramAdminFlows(chatId);
-  if (["start", "help"].includes(command)) {
-    telegramSearches.delete(String(message.chat.id));
-    telegramPromoFlows.delete(String(message.chat.id));
-    telegramBroadcastFlows.delete(chatId);
-    telegramBroadcastDrafts.delete(chatId);
+  if (command || adminButton || text === TELEGRAM_ADMIN_SECTION_BUTTON) clearTelegramAdminFlows(chatId);
+  if (command === "help" || text === TELEGRAM_ADMIN_SECTION_BUTTON) {
     await reply(
-      "🛍 <b>Xaridor · Admin panel</b>\n<i>Pastdagi tugmalar yoki buyruqlar orqali boshqaring.</i>\n\n" +
+      "📊 <b>Xaridor · Admin bo'limi</b>\n<i>Pastdagi tugmalar yoki buyruqlar orqali boshqaring.</i>\n\n" +
       "<b>Qidiruv</b>\n" +
       "👤 /user — foydalanuvchi (telefon yoki ID)\n" +
       "📦 /buyurtma — buyurtma (XR raqami)\n\n" +
@@ -2522,7 +2568,8 @@ async function handleTelegramUpdate(update) {
       "<b>Xabarlar</b>\n" +
       "📣 /broadcast — barcha foydalanuvchilarga xabar\n" +
       "📩 /messagestats — yetkazilgan va o'qilganlar\n\n" +
-      "❌ /cancel — joriy amalni bekor qilish");
+      "❌ /cancel — joriy amalni bekor qilish\n" +
+      `⬅️ «${TELEGRAM_SHOP_MENU_BUTTON}» — oddiy xaridor menyusiga qaytish`);
     return;
   }
   if (command === "cancel") {
@@ -3354,12 +3401,6 @@ function verifyTelegramInitData(initData) {
     return null;
   }
 }
-// Admin va sotuvchilar Mini App dan foydalanmaydi: ular bot menyusi va saytdagi kabinet orqali ishlaydi
-async function isTelegramStaff(telegramId) {
-  if (String(telegramId) === TG_ADMIN_ID) return true;
-  return !!await sellers.findOne({ telegramChatId: String(telegramId), status: { $in: ["approved", "blocked"] } },
-    { projection: { _id: 1 } });
-}
 const miniAppLimiter = rateLimit({ windowMs: 60 * 1000, limit: 40, standardHeaders: true, legacyHeaders: false, keyGenerator: clientIp,
   message: { error: "Juda ko'p urinish. Birozdan keyin qayta urinib ko'ring." } });
 const MINI_APP_CONFIG = { pays: PAYS, freeShip: FREE_SHIP, ship: SHIP, supportUrl: TELEGRAM_CUSTOMER_SUPPORT_URL };
@@ -3367,8 +3408,6 @@ const MINI_APP_CONFIG = { pays: PAYS, freeShip: FREE_SHIP, ship: SHIP, supportUr
 app.post("/api/tg/session", miniAppLimiter, ah(async (req, res) => {
   const telegramUser = verifyTelegramInitData(req.body?.initData);
   if (!telegramUser) return res.status(401).json({ error: "Mini ilovani Telegram ichida qayta oching." });
-  if (await isTelegramStaff(telegramUser.id))
-    return res.status(403).json({ error: "Mini ilova faqat xaridorlar uchun.", staff: true });
   const user = await users.findOne({ telegramChatId: String(telegramUser.id), role: "user" });
   if (!user) return res.json({ linked: false, config: MINI_APP_CONFIG, firstName: String(telegramUser.first_name || "").slice(0, 40) });
   if (user.blockedAt) return res.status(403).json({ error: "Akkauntingiz bloklangan. Yordam uchun operatorga yozing." });
@@ -3954,7 +3993,10 @@ const TELEGRAM_PROFILE = {
     { command: "support", description: "Yordam" }
   ],
   adminCommands: [
-    { command: "help", description: "Barcha buyruqlar" },
+    { command: "start", description: "Do'kon menyusi" },
+    { command: "products", description: "Mahsulotlar katalogi" },
+    { command: "orders", description: "Buyurtmalarim" },
+    { command: "help", description: "Admin bo'limi buyruqlari" },
     { command: "user", description: "Foydalanuvchini qidirish" },
     { command: "buyurtma", description: "Buyurtmani qidirish" },
     { command: "promos", description: "Promokodlar" },
@@ -3983,7 +4025,7 @@ async function syncTelegramProfile() {
   const avatar = await fs.promises.readFile(TELEGRAM_AVATAR_PATH).catch(() => null);
   const avatarHash = avatar ? crypto.createHash("sha256").update(avatar).digest("hex") : "";
   const textHash = crypto.createHash("sha256")
-    .update(JSON.stringify({ ...TELEGRAM_PROFILE, admin: TG_ADMIN_ID, miniApp: TELEGRAM_MINI_APP_URL })).digest("hex");
+    .update(JSON.stringify({ ...TELEGRAM_PROFILE, admin: TG_ADMIN_ID, miniApp: TELEGRAM_MINI_APP_URL, staffMenu: "shop" })).digest("hex");
   const saved = await counters.findOne({ _id: "telegram-profile" });
   const done = {};
   let failure = null;
@@ -3997,7 +4039,7 @@ async function syncTelegramProfile() {
         commands: TELEGRAM_PROFILE.adminCommands,
         scope: { type: "chat", chat_id: TG_ADMIN_ID }
       }).catch(e => console.warn("Admin buyruqlari menyusi o'rnatilmadi:", e.message));
-      // Xaridorlar uchun chap pastdagi menyu tugmasi Mini App ni ochadi; admin va sotuvchilarda buyruqlar menyusi
+      // Chap pastdagi menyu tugmasi hammada (admin va sotuvchida ham) Mini App ni ochadi
       await tgCall("setChatMenuButton", { menu_button: TELEGRAM_MINI_APP_URL
         ? { type: "web_app", text: "Do'kon", web_app: { url: TELEGRAM_MINI_APP_URL } }
         : { type: "commands" } });
@@ -4006,7 +4048,7 @@ async function syncTelegramProfile() {
           { telegramChatId: { $exists: true }, status: { $in: ["approved", "blocked"] } },
           { projection: { telegramChatId: 1 } }).toArray()).map(seller => seller.telegramChatId)];
         for (const chatId of new Set(staffChats))
-          await tgCall("setChatMenuButton", { chat_id: chatId, menu_button: { type: "commands" } })
+          await tgCall("setChatMenuButton", { chat_id: chatId })
             .catch(e => console.warn("Xodim menyu tugmasi o'rnatilmadi:", e.message));
       }
       done.textHash = textHash;
