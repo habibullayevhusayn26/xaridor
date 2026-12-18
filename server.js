@@ -3516,6 +3516,7 @@ async function syncTelegramProfile() {
     .update(JSON.stringify({ ...TELEGRAM_PROFILE, admin: TG_ADMIN_ID })).digest("hex");
   const saved = await counters.findOne({ _id: "telegram-profile" });
   const done = {};
+  let failure = null;
   try {
     if (saved?.textHash !== textHash) {
       await tgCall("setMyName", { name: TELEGRAM_PROFILE.name });
@@ -3536,11 +3537,28 @@ async function syncTelegramProfile() {
       done.avatarHash = avatarHash;
     }
   } catch (e) {
-    console.warn("[!] Bot profilini yangilab bo'lmadi (keyingi ishga tushishda qayta uriniladi):", e.message);
+    failure = e;
   }
   if (Object.keys(done).length) {
     await counters.updateOne({ _id: "telegram-profile" }, { $set: { ...done, updated: new Date() } }, { upsert: true });
-    console.log("Telegram bot profili sayt dizayniga moslandi.");
+    if (!failure) console.log("Telegram bot profili sayt dizayniga moslandi.");
+  }
+  if (failure) throw failure;
+}
+
+// Server ishga tushganda Telegram vaqtincha javob bermasligi mumkin: bot ulanguncha va amal bajarilguncha
+// 30 soniyadan 5 daqiqagacha oraliq bilan 10 marta qayta uriniladi
+async function retryTelegramTask(label, task) {
+  for (let attempt = 1; !stopping; attempt++) {
+    try {
+      if (!telegramBotUsername) await connectTelegram();
+      if (!telegramBotUsername) throw new Error("Telegram bilan hali bog'lanib bo'lmadi");
+      return await task();
+    } catch (e) {
+      if (attempt >= 10) return console.warn(`[!] ${label}: ${e.message}`);
+      console.warn(`${label} (${attempt}-urinish, keyinroq qayta uriniladi): ${e.message}`);
+      await new Promise(resolve => setTimeout(resolve, Math.min(30000 * attempt, 300000)));
+    }
   }
 }
 
@@ -3686,8 +3704,8 @@ async function main() {
   flushSellerApplications();
   setInterval(flushSellerApplications, 60 * 1000).unref();
   telegramReady.then(() => {
-    syncTelegramProfile().catch(e => console.warn("Bot profili tekshirilmadi:", e.message));
-    syncTelegramEmoji().catch(e => console.warn("[!] Bot emojilari yuklanmadi, oddiy emojilar ishlatiladi:", e.message));
+    retryTelegramTask("Bot profilini yangilab bo'lmadi", syncTelegramProfile);
+    retryTelegramTask("Bot emojilari yuklanmadi, hozircha oddiy emojilar ishlatiladi", syncTelegramEmoji);
     pollTelegram();
   });
 
