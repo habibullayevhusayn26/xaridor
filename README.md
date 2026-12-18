@@ -69,6 +69,13 @@ Google akkaunt emailni o'zi tekshiradi; sayt Google parolini so'ramaydi va tasdi
 - Xaridor telefonini bepul tasdiqlaydi: saytdagi Profil > **Telegram orqali tasdiqlash** botni ochadi, xaridor **Raqamni ulashish** ni bosadi, bot raqam yuboruvchining o'ziniki va saytdagi raqam bilan bir xil ekanini tekshiradi. Tasdiqlash ixtiyoriy; tasdiqlangan xaridorga buyurtma holati Telegramda keladi, admin buyurtmada "tasdiqlangan" belgisini ko'radi, botda **Buyurtmalarim** ishlaydi.
 - Botda buyurtmani bekor qilish, parolni yangilash va promokodni o'chirish ikkinchi tugma bilan tasdiqlanadi. Sotuvchi botni bloklagan bo'lsa, uning buyurtmasi `TG_CHAT_ID` ga keladi.
 
+### Mini App (`/tg/`)
+- Faqat xaridorlar uchun: bot menyusidagi **Do'kon** tugmasi, `/start` dagi va mahsulot kartasidagi "Sotib olish" tugmalari Mini App'ni ochadi. Admin (`TG_ADMIN_ID`) va sotuvchilar ochsa "faqat xaridorlar uchun" ekrani chiqadi; ularning chatida menyu tugmasi buyruqlar ro'yxati bo'lib qoladi.
+- Mini App faqat sayt manzili `https://` bo'lganda yoqiladi (Render'da avtomatik). Dizayn iOS "Liquid Glass" uslubida: shisha qatlamlar, katta sarlavhalar, suzuvchi tab bar (Do'kon, Qidiruv, Savat, Buyurtmalar), Telegramdan olingan yorug'/qorong'i mavzu, haptik javob.
+- Kirish: ilova Telegram `initData` ni `POST /api/tg/session` ga yuboradi, server imzoni bot tokeni bilan tekshiradi (24 soat amal qiladi) va saytning odatiy tokenini beradi. Parol so'ralmaydi.
+- Buyurtma va buyurtmalar tarixi uchun xaridor Telegram raqamini bir marta ulashadi: saytda shu raqamli akkaunt bo'lsa unga ulanadi, bo'lmasa yangi akkaunt ochiladi (faqat +998 raqamlar). Savat, promokod, xaritadan manzil tanlash va to'lov usuli saytdagi `/api/orders` qoidalari bilan ishlaydi.
+- `/tg` sahifalari Telegram ichida iframe'da ochilishi uchun `frame-ancestors` CSP bilan beriladi; qolgan sahifalarda `X-Frame-Options: DENY` saqlanadi.
+
 ## 5. Sayt qidiruvi
 - Qidiruv Node.js/Express backend'da MongoDB'dagi faol mahsulot nomi, kategoriya, tavsif va teglari bo'yicha ishlaydi. Matn kichik harfga o'tkaziladi, apostroflar me'yorlanadi, o'zbek lotin/kirill transliteratsiyasi va trigram fuzzy ballari qo'llanadi. Fuzzy va semantik ro'yxatlar Reciprocal Rank Fusion bilan birlashtirilib, sotuv, reyting va ombor holati bilan tartiblanadi.
 - Semantik qatlam uchun `text-embedding-3-small` modeli tanlangan: u ko'p tilli qidiruv uchun, kichik embedding modeli va MongoDB hujjatlarida saqlash uchun mos. So'rov embeddingi 30 kunlik keshga yoziladi; mosligi past natija bo'lsa `gpt-4o-mini` faqat zaxirada so'rovni tuzatadi va tuzatish 30 kun keshlanadi. LLM ishlamasa fuzzy natija ishlashda davom etadi.
