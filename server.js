@@ -117,7 +117,30 @@ const TELEGRAM_EMOJI_ICONS = new Map([
   ["🪙", "coins"],
   ["⬅️", "back"],
   ["🖥", "laptop"],
-  ["⚽️", "ball"]
+  ["⚽️", "ball"],
+  ["❌", "cancel"],
+  ["📦", "package"],
+  ["👤", "user"],
+  ["📞", "phone"],
+  ["📊", "chart"],
+  ["➡️", "next"],
+  ["ℹ️", "info"],
+  ["🆔", "hash"],
+  ["✏️", "pencil"],
+  ["🖼", "image"],
+  ["👁", "eye"],
+  ["🙈", "eye-off"],
+  ["📅", "calendar"],
+  ["📣", "megaphone"],
+  ["🗑", "trash"],
+  ["🔒", "lock"],
+  ["🚫", "ban"],
+  ["🌐", "globe"],
+  ["⚠️", "alert"],
+  ["➕", "plus"],
+  ["🔄", "refresh"],
+  ["🏪", "store"],
+  ["📩", "mail"]
 ]);
 const telegramEmojiIds = new Map();
 // Tugma ranglari sayt palitrasiga mos: Telegramda faqat ko'k (primary), yashil (success) va qizil (danger) bor.
@@ -142,28 +165,61 @@ const TELEGRAM_EMOJI_PATTERN = new RegExp(
   "(?:\\p{Regional_Indicator}{2}|\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?(?:\\p{Emoji_Modifier})?(?:\\u200D\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?(?:\\p{Emoji_Modifier})?)*|\\d\\uFE0F?\\u20E3))",
   "gu"
 );
+// Bot matnlarida oddiy belgilar: <b>, <i>, <u>, <s>, <code>, <a href="...">, <blockquote>, <blockquote expandable>.
+// Ular Telegram entity larga aylanadi (parse_mode kerak emas, custom emoji bilan birga ishlaydi).
+// Foydalanuvchi kiritgan matn tgEsc() dan o'tkaziladi: undagi "<" belgi teg bo'lib qolmaydi.
+const TELEGRAM_FORMAT_TAGS = {
+  b: "bold", i: "italic", u: "underline", s: "strikethrough", code: "code", blockquote: "blockquote", a: "text_link"
+};
+const TELEGRAM_TOKEN_PATTERN = new RegExp(
+  `<(\\/?)(b|i|u|s|code|blockquote|a)( expandable| href="[^"<>]+")?>|&(lt|amp|quot);|${TELEGRAM_EMOJI_PATTERN.source}`, "gu"
+);
+const tgEsc = value => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/"/g, "&quot;");
+const TELEGRAM_UNESCAPE = { lt: "<", amp: "&", quot: "\"" };
 function telegramMessageText(value) {
   const source = String(value);
   const entities = [];
+  const open = [];
   let text = "";
-  let offset = 0;
   let cursor = 0;
-  TELEGRAM_EMOJI_PATTERN.lastIndex = 0;
+  TELEGRAM_TOKEN_PATTERN.lastIndex = 0;
   let match;
-  while ((match = TELEGRAM_EMOJI_PATTERN.exec(source))) {
-    const preceding = source.slice(cursor, match.index);
-    text += preceding;
-    offset += preceding.length;
-    const emoji = match[0];
-    if (TELEGRAM_EMOJI_ICONS.has(emoji)) {
-      const customEmojiId = telegramEmojiIds.get(emoji);
-      if (customEmojiId) entities.push({ type: "custom_emoji", offset, length: emoji.length, custom_emoji_id: customEmojiId });
-      text += emoji;
-      offset += emoji.length;
+  while ((match = TELEGRAM_TOKEN_PATTERN.exec(source))) {
+    text += source.slice(cursor, match.index);
+    cursor = match.index + match[0].length;
+    const [token, closing, tag, attribute, escaped] = match;
+    if (tag) {
+      if (!closing) {
+        const link = tag === "a" && attribute?.startsWith(" href=");
+        if (tag === "a" && !link) continue;
+        open.push({
+          tag, offset: text.length,
+          type: attribute === " expandable" ? "expandable_blockquote" : TELEGRAM_FORMAT_TAGS[tag],
+          ...(link ? { url: attribute.slice(7, -1).replace(/&(lt|amp|quot);/g, (_, name) => TELEGRAM_UNESCAPE[name]) } : {})
+        });
+        continue;
+      }
+      const index = open.map(item => item.tag).lastIndexOf(tag);
+      if (index < 0) continue;
+      const [start] = open.splice(index, 1);
+      // Telegram oxiridagi bo'sh qatorlarni entity ichida qabul qilmaydi
+      const length = text.replace(/\s+$/, "").length - start.offset;
+      if (length > 0) entities.push({ type: start.type, offset: start.offset, length, ...(start.url ? { url: start.url } : {}) });
+      continue;
     }
-    cursor = match.index + emoji.length;
+    if (escaped) {
+      text += TELEGRAM_UNESCAPE[escaped];
+      continue;
+    }
+    // Ro'yxatdagi emoji brend ikoniga aylanadi; boshqa emojilar olib tashlanadi (bot uslubi bir xil qolsin)
+    if (TELEGRAM_EMOJI_ICONS.has(token)) {
+      const customEmojiId = telegramEmojiIds.get(token);
+      if (customEmojiId) entities.push({ type: "custom_emoji", offset: text.length, length: token.length, custom_emoji_id: customEmojiId });
+      text += token;
+    }
   }
   text += source.slice(cursor);
+  entities.sort((a, b) => a.offset - b.offset || b.length - a.length);
   return { text, entities };
 }
 const TELEGRAM_TEXT_LIMIT = 4096;
@@ -671,14 +727,36 @@ async function orderTelegramTargets(order, { blockedToAdmin = false } = {}) {
   return [...groups.values()];
 }
 
-function orderStatusKeyboard(type, order) {
-  return {
-    inline_keyboard: STATUSES.map((status, index) => [{
-      ...telegramButton(status, order.status === status ? "✔️" : "⏰"),
-      callback_data: `${type}:${order._id}:${index}`
-    }])
-  };
+const TELEGRAM_STATUS_ICONS = {
+  "Qabul qilindi": "🛍", "Yig'ilmoqda": "📦", "Yo'lda": "🚚", "Yetkazildi": "✔️", "Bekor qilindi": "❌"
+};
+const telegramStatus = status => `${TELEGRAM_STATUS_ICONS[status] || "🔔"} ${status}`;
+// Telegram sanalari Toshkent vaqtida: 18.12.2026 19:54
+function telegramDate(value, withTime = true) {
+  const date = new Date(new Date(value).getTime() + 5 * 60 * 60 * 1000);
+  const pad = number => String(number).padStart(2, "0");
+  const day = `${pad(date.getUTCDate())}.${pad(date.getUTCMonth() + 1)}.${date.getUTCFullYear()}`;
+  return withTime ? `${day} ${pad(date.getUTCHours())}:${pad(date.getUTCMinutes())}` : day;
 }
+// Joriy holat yashil, bekor qilish qizil, qolganlari rangsiz; ikki ustunli tartib
+function orderStatusKeyboard(type, order) {
+  const buttons = STATUSES.map((status, index) => telegramButton(
+    order.status === status ? `✓ ${status}` : status,
+    TELEGRAM_STATUS_ICONS[status],
+    {
+      callback_data: `${type}:${order._id}:${index}`,
+      ...(order.status === status ? { style: "success" } : status === "Bekor qilindi" ? { style: "danger" } : {})
+    }
+  ));
+  return { inline_keyboard: telegramButtonRows(buttons, 2) };
+}
+function telegramOrderCustomer(order) {
+  return `👤 <b>${tgEsc(order.name)}</b>\n` +
+    `📞 <code>${tgEsc(order.phone)}</code>${order.phoneVerified ? " · ✔️ tasdiqlangan" : ""}\n` +
+    `📍 ${tgEsc(order.city)}, ${tgEsc(order.addr)}${orderMapLink(order)}\n` +
+    `💳 ${tgEsc(order.pay)}${order.promo ? ` · 🏷 <code>${tgEsc(order.promo)}</code>` : ""}`;
+}
+const telegramOrderLine = item => `• ${tgEsc(item.name)} × ${item.q} — <b>${fmtSum(item.price * item.q)}</b>`;
 // Uzun buyurtma Telegram chegarasidan oshsa, bir nechta xabarga bo'linadi; tugmalar oxirgisida turadi
 async function sendOrderParts(chatId, header, lines, footer, replyMarkup) {
   const parts = [header];
@@ -712,21 +790,21 @@ async function sendOrderToTelegram(o) {
     for (const target of targets) {
       const current = await orders.findOne({ _id: o._id }, { projection: { tgSentTo: 1 } });
       if (current?.tgSentTo?.includes(target.key)) continue;
-      const lines = target.items.map(item => `• ${item.name} × ${item.q} = ${fmtSum(item.price * item.q)}`);
+      const lines = target.items.map(telegramOrderLine);
       const subtotal = target.items.reduce((sum, item) => sum + item.price * item.q, 0);
-      const title = target.kind === "seller"
-        ? `Yangi buyurtma ${o._id}\nDo'kon: ${target.storeName}`
-        : `Yangi buyurtma ${o._id}`;
-      const header = `${title}\n\n${o.name}\n${o.phone}${o.phoneVerified ? " (tasdiqlangan)" : ""}\n${o.city}, ${o.addr}${orderMapLink(o)}\nTo'lov: ${o.pay}${o.promo ? "\nPromokod: " + o.promo : ""}\n\n`;
+      const title = `🔔 <b>Yangi buyurtma</b> · <code>${o._id}</code>` +
+        (target.kind === "seller" ? `\n🏪 ${tgEsc(target.storeName)}` : "");
+      const header = `${title}\n📅 ${telegramDate(o.created || new Date())}\n\n${telegramOrderCustomer(o)}\n\n📦 <b>Mahsulotlar</b>\n`;
+      const footer = `\n\n💸 Jami: <b>${fmtSum(subtotal)}</b>`;
       const toSeller = target.kind === "seller" && target.key.startsWith("seller:");
       const replyMarkup = orderStatusKeyboard(toSeller ? "so" : "ord", o);
       try {
-        await sendOrderParts(target.chatId, header, lines, `\n\nMahsulotlar jami: ${fmtSum(subtotal)}`, replyMarkup);
+        await sendOrderParts(target.chatId, header, lines, footer, replyMarkup);
       } catch (error) {
         // Sotuvchi botni bloklagan bo'lsa, buyurtma yo'qolmasligi uchun adminga yuboriladi
         if (!toSeller || error.tgStatus !== 403) throw error;
-        await sendOrderParts(TG_CHAT, `Sotuvchi botni bloklagan, buyurtmani unga o'zingiz yetkazing.\n\n${header}`, lines,
-          `\n\nMahsulotlar jami: ${fmtSum(subtotal)}`, orderStatusKeyboard("ord", o));
+        await sendOrderParts(TG_CHAT, `⚠️ <b>Sotuvchi botni bloklagan</b> — buyurtmani unga o'zingiz yetkazing.\n\n${header}`, lines,
+          footer, orderStatusKeyboard("ord", o));
       }
       await orders.updateOne({ _id: o._id }, { $addToSet: { tgSentTo: target.key } });
     }
@@ -736,6 +814,15 @@ async function sendOrderToTelegram(o) {
   }
 }
 
+function telegramSellerApplicationText(seller, result = "") {
+  return `🏪 <b>Yangi sotuvchi arizasi</b>\n\n` +
+    `🏬 <b>${tgEsc(seller.storeName)}</b>\n` +
+    `👤 ${tgEsc(seller.name)}\n` +
+    `📩 ${tgEsc(seller.email)}\n` +
+    `📞 <code>${tgEsc(seller.phone)}</code>\n` +
+    `📍 ${tgEsc(seller.address)}` +
+    (result ? `\n\n${result}` : "\n\n<i>Arizani ko'rib chiqing:</i>");
+}
 const sellerApplicationsSending = new Set();
 async function notifySellerApplication(seller) {
   if (sellerApplicationsSending.has(String(seller._id))) return;
@@ -743,11 +830,11 @@ async function notifySellerApplication(seller) {
   try {
     const sent = await tgCall("sendMessage", {
       chat_id: TG_CHAT,
-      text: `🏬 Yangi sotuvchi arizasi\nDo'kon: ${seller.storeName}\nIsm: ${seller.name}\nEmail: ${seller.email}\nTelefon: ${seller.phone}\nManzil: ${seller.address}`,
+      text: telegramSellerApplicationText(seller),
       reply_markup: {
         inline_keyboard: [[
           telegramButton("Tasdiqlash", "✔️", { callback_data: `seller:${seller._id}:approve`, style: "success" }),
-          telegramButton("Rad etish", "⚡️", { callback_data: `seller:${seller._id}:reject`, style: "danger" })
+          telegramButton("Rad etish", "❌", { callback_data: `seller:${seller._id}:reject`, style: "danger" })
         ]]
       }
     });
@@ -800,38 +887,46 @@ const telegramMessageFlows = new Map();
 const telegramBroadcastFlows = new Set();
 const telegramBroadcastDrafts = new Map();
 const telegramSellerFlows = new Map();
+// Menyu ranglari: qizil — asosiy/yaratish amali, yashil — qidiruv va ko'rish, rangsiz — yordamchi amallar
 const telegramKeyboard = {
   keyboard: [
-    [telegramButton(TELEGRAM_USER_BUTTON, "🔎"), telegramButton(TELEGRAM_ORDER_BUTTON, "🛒")],
-    [telegramButton(TELEGRAM_PROMOS_BUTTON, "🎁"), telegramButton(TELEGRAM_ADD_PROMO_BUTTON, "🏷")],
-    [telegramButton(TELEGRAM_REPORT_BUTTON, "🪙"), telegramButton(TELEGRAM_MESSAGE_STATS_BUTTON, "💬")],
-    [telegramButton(TELEGRAM_BROADCAST_BUTTON, "🔔")]
+    [
+      telegramButton(TELEGRAM_USER_BUTTON, "👤", { style: "success" }),
+      telegramButton(TELEGRAM_ORDER_BUTTON, "📦", { style: "success" })
+    ],
+    [telegramButton(TELEGRAM_REPORT_BUTTON, "📊", { style: TG_BRAND_STYLE })],
+    [telegramButton(TELEGRAM_PROMOS_BUTTON, "🏷"), telegramButton(TELEGRAM_ADD_PROMO_BUTTON, "➕")],
+    [telegramButton(TELEGRAM_BROADCAST_BUTTON, "📣"), telegramButton(TELEGRAM_MESSAGE_STATS_BUTTON, "📩")]
   ],
   resize_keyboard: true,
-  is_persistent: true
+  is_persistent: true,
+  input_field_placeholder: "Admin panel: amalni tanlang"
 };
 const telegramSellerKeyboard = {
   keyboard: [
-    [telegramButton(TELEGRAM_SELLER_PRODUCTS_BUTTON, "🛒")],
-    [telegramButton(TELEGRAM_SELLER_PRODUCT_SEARCH_BUTTON, "🔎"), telegramButton(TELEGRAM_SELLER_ORDER_SEARCH_BUTTON, "🛒")],
-    [telegramButton(TELEGRAM_SELLER_HOME_BUTTON, "⬅️")]
+    [telegramButton(TELEGRAM_SELLER_PRODUCTS_BUTTON, "🛍", { style: TG_BRAND_STYLE })],
+    [
+      telegramButton(TELEGRAM_SELLER_PRODUCT_SEARCH_BUTTON, "🆔", { style: "success" }),
+      telegramButton(TELEGRAM_SELLER_ORDER_SEARCH_BUTTON, "📦", { style: "success" })
+    ],
+    [telegramButton(TELEGRAM_SELLER_HOME_BUTTON, "🏪")]
   ],
   resize_keyboard: true,
-  is_persistent: true
+  is_persistent: true,
+  input_field_placeholder: "Sotuvchi kabineti"
 };
 const telegramCustomerKeyboard = {
   keyboard: [
+    [telegramButton(TELEGRAM_CUSTOMER_PRODUCTS_BUTTON, "🛍", { style: TG_BRAND_STYLE })],
     [
-      telegramButton(TELEGRAM_CUSTOMER_PRODUCTS_BUTTON, "🛒", { style: TG_BRAND_STYLE }),
-      telegramButton(TELEGRAM_CUSTOMER_SEARCH_BUTTON, "🔎")
+      telegramButton(TELEGRAM_CUSTOMER_SEARCH_BUTTON, "🔎", { style: "success" }),
+      telegramButton(TELEGRAM_CUSTOMER_ORDERS_BUTTON, "🚚", { style: "success" })
     ],
-    [
-      telegramButton(TELEGRAM_CUSTOMER_ORDERS_BUTTON, "🚚"),
-      telegramButton(TELEGRAM_CUSTOMER_HELP_BUTTON, "💬")
-    ]
+    [telegramButton(TELEGRAM_CUSTOMER_HELP_BUTTON, "💬")]
   ],
   resize_keyboard: true,
-  is_persistent: true
+  is_persistent: true,
+  input_field_placeholder: "Mahsulot nomini yozing yoki menyudan tanlang"
 };
 const telegramAdminSellerKeyboard = {
   keyboard: [...telegramKeyboard.keyboard, ...telegramSellerKeyboard.keyboard],
@@ -866,10 +961,17 @@ function telegramShopEmoji(categoryId) {
   })[categoryId] || "🛒";
 }
 
+function telegramProductListLine(product, number) {
+  const discount = product.old > product.price ? Math.round((1 - product.price / product.old) * 100) : 0;
+  return `<b>${number}.</b> ${tgEsc(product.name)}\n` +
+    `     <b>${fmtSum(product.price)}</b>${discount ? `  <s>${fmtSum(product.old)}</s> −${discount}%` : ""}` +
+    (product.stock <= 0 ? "  · <i>tugagan</i>" : "");
+}
+
 async function showTelegramCustomerCategories(chatId, messageId = null) {
   const available = new Set(await products.distinct("cat", { active: true }));
   const categories = CATEGORIES.filter(category => available.has(category.id));
-  const keyboard = categories.length ? [[telegramButton("Barcha mahsulotlar", "🛒", {
+  const keyboard = categories.length ? [[telegramButton("Barcha mahsulotlar", "🛍", {
     callback_data: "shop:category:all:0", style: TG_BRAND_STYLE
   })]] : [];
   for (let index = 0; index < categories.length; index += 2) {
@@ -880,14 +982,13 @@ async function showTelegramCustomerCategories(chatId, messageId = null) {
     ));
   }
   if (SITE_BASE_URL) {
-    keyboard.push([telegramButton("Saytda xarid qilish", "⚡️", {
-      url: SITE_BASE_URL, style: TG_BRAND_STYLE
-    })]);
+    keyboard.push([telegramButton("Saytni ochish", "🌐", { url: SITE_BASE_URL, style: "success" })]);
   }
   const replyMarkup = keyboard.length || messageId ? { inline_keyboard: keyboard } : telegramCustomerKeyboard;
   const text = categories.length
-    ? "🛍 Mahsulot turini tanlang:"
-    : "🛍 Hozircha katalogda faol mahsulotlar yo'q.";
+    ? "🛍 <b>Katalog</b>\n\nQaysi bo'limni ko'ramiz? Bo'limni tanlang yoki barcha mahsulotlarni oching.\n\n" +
+      "🚚 <i>Farg'ona bo'ylab 1 kunda yetkazamiz · 200 000 so'mdan bepul</i>"
+    : "🛍 <b>Katalog</b>\n\nHozircha faol mahsulotlar yo'q. Tez orada qo'shiladi!";
   if (messageId) {
     await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text, reply_markup: replyMarkup });
   } else {
@@ -907,33 +1008,26 @@ async function showTelegramCustomerProducts(chatId, categoryId, page = 0, messag
     .skip(currentPage * pageSize).limit(pageSize).toArray();
   const categoryName = CATEGORIES.find(category => category.id === categoryId)?.name || "Barcha mahsulotlar";
   const text = list.length
-    ? `🛍 ${categoryName} · ${currentPage + 1}/${pageCount}\n\n` +
-      list.map((product, index) =>
-        `${currentPage * pageSize + index + 1}. ${product.name}\n   ${fmtSum(product.price)}${product.stock <= 0 ? " · Omborda yo'q" : ""}`
-      ).join("\n\n")
-    : "🛍 Bu bo'limda hozircha mahsulot yo'q.";
+    ? `${telegramShopEmoji(categoryId)} <b>${tgEsc(categoryName)}</b>\n` +
+      `<i>${total} ta mahsulot${pageCount > 1 ? ` · ${currentPage + 1}/${pageCount}-sahifa` : ""}</i>\n\n` +
+      list.map((product, index) => telegramProductListLine(product, currentPage * pageSize + index + 1)).join("\n\n") +
+      "\n\nℹ️ <i>Batafsil ko'rish uchun raqamni bosing</i>"
+    : `${telegramShopEmoji(categoryId)} <b>${tgEsc(categoryName)}</b>\n\nBu bo'limda hozircha mahsulot yo'q.`;
   const keyboard = telegramButtonRows(list.map((product, index) => ({
     text: String(currentPage * pageSize + index + 1),
     callback_data: `shop:product:${product._id}:${categoryId}:${currentPage}`
-  })));
+  })), 4);
   if (currentPage > 0 || currentPage + 1 < pageCount) {
     keyboard.push([
       ...(currentPage > 0 ? [telegramButton("Oldingi", "⬅️", {
         callback_data: `shop:category:${categoryId}:${currentPage - 1}`
       })] : []),
-      ...(currentPage + 1 < pageCount ? [telegramButton("Keyingi", "🚚", {
-        callback_data: `shop:category:${categoryId}:${currentPage + 1}`
+      ...(currentPage + 1 < pageCount ? [telegramButton("Keyingi", "➡️", {
+        callback_data: `shop:category:${categoryId}:${currentPage + 1}`, style: "success"
       })] : [])
     ]);
   }
-  keyboard.push([telegramButton("Bo'limlarni tanlash", "⬅️", {
-    callback_data: "shop:categories"
-  })]);
-  if (SITE_BASE_URL) {
-    keyboard.push([telegramButton("Saytda xarid qilish", "⚡️", {
-      url: SITE_BASE_URL, style: TG_BRAND_STYLE
-    })]);
-  }
+  keyboard.push([telegramButton("Bo'limlar", "⬅️", { callback_data: "shop:categories" })]);
   const replyMarkup = { inline_keyboard: keyboard };
   if (messageId) {
     await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text, reply_markup: replyMarkup });
@@ -947,9 +1041,9 @@ async function showTelegramCustomerProduct(chatId, productId, messageId = null, 
   if (!product) {
     const payload = {
       chat_id: chatId,
-      text: "Bu mahsulot endi mavjud emas.",
-      reply_markup: { inline_keyboard: [[telegramButton("Bo'limlarni tanlash", "⬅️", {
-        callback_data: "shop:categories"
+      text: "⚠️ <b>Mahsulot topilmadi</b>\n\nBu mahsulot sotuvdan olingan. Boshqa mahsulotlarni ko'ring.",
+      reply_markup: { inline_keyboard: [[telegramButton("Katalog", "🛍", {
+        callback_data: "shop:categories", style: TG_BRAND_STYLE
       })]] }
     };
     if (messageId) await tgCall("editMessageText", { ...payload, message_id: messageId });
@@ -957,20 +1051,25 @@ async function showTelegramCustomerProduct(chatId, productId, messageId = null, 
     return;
   }
   const categoryName = CATEGORIES.find(category => category.id === product.cat)?.name || product.cat;
-  const text = `🛒 ${product.name}\n\nBo'lim: ${categoryName}\nNarxi: ${fmtSum(product.price)}` +
-    `${product.old > product.price ? `\nEski narxi: ${fmtSum(product.old)}` : ""}` +
-    `\nReyting: ${product.rating} · Sotilgan: ${product.sold}\nOmbor: ${product.stock > 0 ? `${product.stock} dona` : "tugagan"}` +
-    `${product.descr ? `\n\n${product.descr}` : ""}`;
+  const discount = product.old > product.price ? Math.round((1 - product.price / product.old) * 100) : 0;
+  const text = `${telegramShopEmoji(product.cat)} <i>${tgEsc(categoryName)}</i>\n` +
+    `<b>${tgEsc(product.name)}</b>\n\n` +
+    `💸 <b>${fmtSum(product.price)}</b>` +
+    (discount ? `  <s>${fmtSum(product.old)}</s>  · <b>−${discount}%</b>` : "") + "\n" +
+    `⭐️ ${product.rating || "—"} · ${product.sold || 0} ta sotilgan\n` +
+    (product.stock > 0 ? `✔️ Sotuvda bor · ${product.stock} dona` : "❌ <i>Hozircha tugagan</i>") +
+    (product.descr ? `\n\n<blockquote expandable>${tgEsc(product.descr)}</blockquote>` : "") +
+    `\n\n🚚 <i>1 kunda yetkazish · 200 000 so'mdan bepul</i>`;
   const keyboard = [];
   if (product.stock > 0 && SITE_BASE_URL) {
-    const purchaseUrl = telegramProductUrl(product._id);
-    keyboard.push([telegramButton("Saytda xarid qilish", "🛒", {
-      url: purchaseUrl, style: TG_BRAND_STYLE
+    keyboard.push([telegramButton("Sotib olish", "🛒", {
+      url: telegramProductUrl(product._id), style: TG_BRAND_STYLE
     })]);
   }
-  keyboard.push([telegramButton("Bo'limga qaytish", "⬅️", {
-    callback_data: `shop:category:${backCategory || product.cat}:${backPage}`
-  })]);
+  keyboard.push([
+    telegramButton("Ortga", "⬅️", { callback_data: `shop:category:${backCategory || product.cat}:${backPage}` }),
+    telegramButton("Bo'limlar", "🛍", { callback_data: "shop:categories" })
+  ]);
   const payload = { chat_id: chatId, text, reply_markup: { inline_keyboard: keyboard } };
   if (messageId) await tgCall("editMessageText", { ...payload, message_id: messageId });
   else await tgCall("sendMessage", payload);
@@ -1021,8 +1120,8 @@ async function handleTelegramCustomerCallback(callback) {
     return tgCall("editMessageText", {
       chat_id: chatId,
       message_id: callback.message.message_id,
-      text: "🫂 Xaridor botiga xush kelibsiz! Mahsulotlarni ko'ring yoki qidiruvdan foydalaning.",
-      reply_markup: { inline_keyboard: [[telegramButton("Mahsulotlarni ko'rish", "🛒", {
+      text: TELEGRAM_CUSTOMER_WELCOME,
+      reply_markup: { inline_keyboard: [[telegramButton("Katalogni ochish", "🛍", {
         callback_data: "shop:categories", style: TG_BRAND_STYLE
       })]] }
     });
@@ -1031,9 +1130,17 @@ async function handleTelegramCustomerCallback(callback) {
 
 const PHONE_VERIFY_TTL_MS = 10 * 60 * 1000;
 const maskPhone = phone => `${phone.slice(0, 6)} *** ** ${phone.slice(-2)}`;
-const telegramSiteButton = () => SITE_BASE_URL
-  ? { inline_keyboard: [[telegramButton("Saytga qaytish", "🛒", { url: SITE_BASE_URL, style: TG_BRAND_STYLE })]] }
+const telegramSiteButton = (text = "Saytga o'tish") => SITE_BASE_URL
+  ? { inline_keyboard: [[telegramButton(text, "🌐", { url: SITE_BASE_URL, style: TG_BRAND_STYLE })]] }
   : null;
+const TELEGRAM_CUSTOMER_WELCOME =
+  "🛍 <b>Xaridor — onlayn bozor</b>\n" +
+  "<i>Farg'ona bo'ylab 1 kunda yetkazamiz · 200 000 so'mdan bepul</i>\n\n" +
+  "🛍 <b>Mahsulotlar</b> — katalogni ko'rish\n" +
+  "🔎 <b>Qidirish</b> — mahsulotni nomi bilan topish\n" +
+  "🚚 <b>Buyurtmalarim</b> — holatini kuzatish\n" +
+  "💬 <b>Yordam</b> — operator bilan bog'lanish\n\n" +
+  "ℹ️ <i>Mahsulot nomini shunchaki yozib yuborsangiz ham qidirib beraman.</i>";
 
 // Saytdagi havola bilan kelgan chatni akkauntga bog'laydi; raqam faqat kontakt ulashilgach tasdiqlanadi
 async function startPhoneVerification(message, token) {
@@ -1049,17 +1156,23 @@ async function startPhoneVerification(message, token) {
     },
     { returnDocument: "after" }
   );
-  if (!user) return telegramSend(chatId, "Tasdiqlash havolasi eskirgan yoki ishlatilgan. Saytdagi Profil bo'limidan yangi havola oling.");
+  if (!user) return telegramSend(chatId,
+    "⚠️ <b>Havola eskirgan</b>\n\nTasdiqlash havolasi ishlatilgan yoki muddati tugagan. Saytdagi <b>Profil</b> bo'limidan yangi havola oling.");
   // Bitta chatda faqat oxirgi boshlangan tasdiqlash amal qiladi
   await users.updateMany(
     { phoneVerifyChatId: chatId, _id: { $ne: user._id } },
     { $unset: { phoneVerifyChatId: "", phoneVerifyExpiresAt: "" } }
   );
   return telegramSend(chatId,
-    `📍 Telefon raqamini tasdiqlash\n\nAkkaunt: ${user.name}\nRaqam: ${maskPhone(user.phone)}\n\nPastdagi tugma orqali raqamingizni ulashing. Agar saytda bu akkauntni o'zingiz ochmagan bo'lsangiz, raqamni ulashmang.`,
+    "📞 <b>Telefon raqamini tasdiqlash</b>\n\n" +
+    `👤 Akkaunt: <b>${tgEsc(user.name)}</b>\n` +
+    `📞 Raqam: <code>${maskPhone(user.phone)}</code>\n\n` +
+    "Pastdagi <b>«Raqamni ulashish»</b> tugmasini bosing — 10 daqiqa ichida.\n\n" +
+    "⚠️ <i>Bu akkauntni saytda o'zingiz ochmagan bo'lsangiz, raqamni ulashmang.</i>",
     {
-      keyboard: [[telegramButton("Raqamni ulashish", "✔️", { request_contact: true, style: "success" })]],
-      resize_keyboard: true, one_time_keyboard: true
+      keyboard: [[telegramButton("Raqamni ulashish", "📞", { request_contact: true, style: "success" })]],
+      resize_keyboard: true, one_time_keyboard: true,
+      input_field_placeholder: "Pastdagi tugmani bosing"
     });
 }
 
@@ -1067,21 +1180,28 @@ async function finishPhoneVerification(message) {
   const chatId = String(message.chat.id);
   // Birovning kontaktini yuborib tasdiqlab bo'lmaydi: raqam yuboruvchining o'ziniki bo'lishi shart
   if (!message.contact.user_id || String(message.contact.user_id) !== String(message.from?.id))
-    return tgCall("sendMessage", { chat_id: chatId, text: "Faqat o'zingizning raqamingizni «Raqamni ulashish» tugmasi orqali yuboring." });
+    return tgCall("sendMessage", { chat_id: chatId,
+      text: "⚠️ Faqat <b>o'zingizning</b> raqamingizni «Raqamni ulashish» tugmasi orqali yuboring." });
   const user = await users.findOne({
     phoneVerifyChatId: chatId, phoneVerifyExpiresAt: { $gt: new Date() }, role: "user", blockedAt: { $exists: false }
   });
-  if (!user) return telegramSend(chatId, "Tasdiqlash boshlanmagan yoki muddati tugagan. Saytdagi Profil bo'limidan «Telegram orqali tasdiqlash» ni bosing.");
+  if (!user) return telegramSend(chatId,
+    "⚠️ <b>Tasdiqlash boshlanmagan</b>\n\nSaytdagi <b>Profil</b> bo'limida «Telegram orqali tasdiqlash» tugmasini bosing.");
   if (normPhone(message.contact.phone_number) !== user.phone)
-    return telegramSend(chatId, `Telegram raqamingiz saytdagi raqamga (${maskPhone(user.phone)}) mos kelmadi. Saytda shu Telegram ochilgan raqam bilan ro'yxatdan o'ting.`);
+    return telegramSend(chatId,
+      `❌ <b>Raqam mos kelmadi</b>\n\nTelegram raqamingiz saytdagi raqamga (<code>${maskPhone(user.phone)}</code>) to'g'ri kelmadi. ` +
+      "Saytda shu Telegram ochilgan raqam bilan ro'yxatdan o'ting.");
   await users.updateMany({ telegramChatId: chatId, _id: { $ne: user._id } }, { $unset: { telegramChatId: "" } });
   await users.updateOne({ _id: user._id }, {
     $set: { phoneVerifiedAt: user.phoneVerifiedAt || new Date(), telegramChatId: chatId },
     $unset: { phoneVerifyChatId: "", phoneVerifyExpiresAt: "" }
   });
-  await telegramSend(chatId, "✔️ Telefon raqamingiz tasdiqlandi!\n\n🔔 Endi buyurtmangiz holati o'zgarsa, shu yerga xabar keladi.");
-  const site = telegramSiteButton();
-  if (site) await tgCall("sendMessage", { chat_id: chatId, text: "Xaridni davom ettirishingiz mumkin:", reply_markup: site });
+  await telegramSend(chatId,
+    "✔️ <b>Raqamingiz tasdiqlandi!</b>\n\n" +
+    "🔔 Buyurtmangiz holati o'zgarsa, shu yerga darhol xabar keladi.\n" +
+    "🚚 <b>Buyurtmalarim</b> tugmasi orqali ularni istalgan payt ko'rasiz.");
+  const site = telegramSiteButton("Xaridni davom ettirish");
+  if (site) await tgCall("sendMessage", { chat_id: chatId, text: "🛍 Saytga qaytib, xaridni davom ettiring:", reply_markup: site });
 }
 
 // Xaridorga Telegram xabari: yuborilmasa ham buyurtma jarayoni to'xtamaydi
@@ -1104,12 +1224,44 @@ const notifyCustomerSoon = (userId, text) =>
 
 async function showTelegramCustomerOrders(chatId) {
   const user = await users.findOne({ telegramChatId: String(chatId), role: "user" }, { projection: { _id: 1 } });
-  if (!user) return telegramSend(chatId, "Buyurtmalaringizni shu yerda ko'rish uchun saytdagi Profil bo'limidan «Telegram orqali tasdiqlash» ni bosing.", telegramSiteButton());
+  if (!user) return telegramSend(chatId,
+    "🚚 <b>Buyurtmalarim</b>\n\nBuyurtmalaringizni shu yerda kuzatish uchun saytdagi <b>Profil</b> bo'limida " +
+    "«Telegram orqali tasdiqlash» tugmasini bosing — bu bepul va bir daqiqa oladi.", telegramSiteButton());
   const list = await orders.find({ userId: user._id }).sort({ created: -1 }).limit(5).toArray();
-  if (!list.length) return telegramSend(chatId, "Hozircha buyurtmangiz yo'q.", telegramSiteButton());
-  return telegramSend(chatId, `🚚 So'nggi buyurtmalaringiz:\n\n${list.map(order =>
-    `${order._id} · ${order.status}\n${order.items.map(item => `${item.name} × ${item.q}`).join(", ").slice(0, 200)}\nJami: ${fmtSum(order.total)}`
-  ).join("\n\n")}`);
+  if (!list.length) return telegramSend(chatId,
+    "🚚 <b>Buyurtmalarim</b>\n\nHozircha buyurtmangiz yo'q. Katalogdan birinchi xaridingizni tanlang!",
+    { inline_keyboard: [[telegramButton("Katalogni ochish", "🛍", { callback_data: "shop:categories", style: TG_BRAND_STYLE })]] });
+  return telegramSend(chatId, `🚚 <b>So'nggi buyurtmalaringiz</b>\n\n${list.map(order => {
+    const items = order.items.map(item => `${item.name} × ${item.q}`).join(", ");
+    return `<b>${telegramStatus(order.status)}</b>\n` +
+      `🆔 <code>${order._id}</code> · 📅 ${telegramDate(order.created, false)}\n` +
+      `<i>${tgEsc(items.length > 120 ? `${items.slice(0, 119)}…` : items)}</i>\n` +
+      `💸 Jami: <b>${fmtSum(order.total)}</b>`;
+  }).join("\n\n")}`);
+}
+
+// Bot qidiruvi ham OpenAI ishlatadi: bir chatdan daqiqasiga 12 tadan ortiq so'rov qabul qilinmaydi
+const telegramSearchHits = new Map();
+function telegramSearchAllowed(chatId) {
+  const now = Date.now();
+  const hits = (telegramSearchHits.get(chatId) || []).filter(time => now - time < 60000);
+  if (hits.length >= 12) return false;
+  hits.push(now);
+  telegramSearchHits.set(chatId, hits);
+  if (telegramSearchHits.size > 5000) telegramSearchHits.delete(telegramSearchHits.keys().next().value);
+  return true;
+}
+async function telegramCustomerSearch(query) {
+  try {
+    const result = await runProductSearch(query);
+    return { results: result.results.slice(0, 8), correctedQuery: result.correctedQuery };
+  } catch (error) {
+    console.warn("Bot qidiruvi oddiy rejimda ishladi:", error.message);
+    const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const results = await products.find({ active: true, name: { $regex: escapedQuery, $options: "i" } },
+      { projection: PRODUCT_LIST_PROJECTION }).sort({ sold: -1 }).limit(8).toArray();
+    return { results, correctedQuery: null };
+  }
 }
 
 async function handleTelegramCustomerMessage(message, command, text) {
@@ -1118,11 +1270,11 @@ async function handleTelegramCustomerMessage(message, command, text) {
     telegramSend(chatId, body, markup);
   if (["start", "help"].includes(command)) {
     telegramCustomerSearches.delete(chatId);
-    return reply("🫂 Xaridor botiga xush kelibsiz!\n\n🛍 Mahsulotlarni ko'ring, 🔎 nomi bo'yicha qidiring yoki 💬 yordam oling.");
+    return reply(TELEGRAM_CUSTOMER_WELCOME);
   }
   if (command === "cancel") {
     telegramCustomerSearches.delete(chatId);
-    return reply("Qidiruv bekor qilindi.");
+    return reply("Bekor qilindi. Menyudan kerakli bo'limni tanlang.");
   }
   if (text === TELEGRAM_CUSTOMER_PRODUCTS_BUTTON || command === "products") {
     telegramCustomerSearches.delete(chatId);
@@ -1130,7 +1282,8 @@ async function handleTelegramCustomerMessage(message, command, text) {
   }
   if (text === TELEGRAM_CUSTOMER_SEARCH_BUTTON || command === "search") {
     telegramCustomerSearches.set(chatId, Date.now() + 10 * 60 * 1000);
-    return reply("🔎 Mahsulot nomini yuboring. Bekor qilish uchun /cancel bosing.");
+    return reply("🔎 <b>Qidiruv</b>\n\nMahsulot nomini yozing. Masalan: <i>krossovka</i>, <i>telefon</i>, <i>choynak</i>.\n\n" +
+      "<i>Bekor qilish: /cancel</i>");
   }
   if (text === TELEGRAM_CUSTOMER_ORDERS_BUTTON || command === "orders") {
     telegramCustomerSearches.delete(chatId);
@@ -1138,42 +1291,51 @@ async function handleTelegramCustomerMessage(message, command, text) {
   }
   if (text === TELEGRAM_CUSTOMER_HELP_BUTTON || command === "support") {
     telegramCustomerSearches.delete(chatId);
-    return reply("💬 Yordam kerakmi? Qo'llab-quvvatlash xizmatiga yozing.", {
-      inline_keyboard: [[telegramButton("Yordamga yozish", "💬", {
-        url: TELEGRAM_CUSTOMER_SUPPORT_URL
-      })]]
+    return reply("💬 <b>Yordam markazi</b>\n\n" +
+      "Buyurtma, yetkazish yoki to'lov bo'yicha savolingiz bormi? Operatorimizga yozing — tez javob beramiz.\n\n" +
+      "🔓 <i>Parolni unutgan bo'lsangiz ham shu yerga yozing.</i>", {
+      inline_keyboard: [
+        [telegramButton("Operatorga yozish", "💬", { url: TELEGRAM_CUSTOMER_SUPPORT_URL, style: "success" })],
+        ...(SITE_BASE_URL ? [[telegramButton("Saytga o'tish", "🌐", { url: SITE_BASE_URL })]] : [])
+      ]
     });
   }
-  const searchExpiresAt = telegramCustomerSearches.get(chatId);
-  if (searchExpiresAt) {
-    telegramCustomerSearches.delete(chatId);
-    if (Date.now() > searchExpiresAt)
-      return reply("Qidiruv vaqti tugadi. Menyudan qaytadan boshlang.");
-    const query = text.trim().slice(0, 80);
-    if (query.length < 2)
-      return reply("Kamida 2 ta belgidan iborat mahsulot nomini yuboring.");
-    const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const results = await products.find({
-      active: true, name: { $regex: escapedQuery, $options: "i" }
-    }, { projection: PRODUCT_LIST_PROJECTION }).sort({ sold: -1 }).limit(8).toArray();
-    if (!results.length) return reply(`🔎 «${query}» bo'yicha mahsulot topilmadi.`);
-    const keyboard = telegramButtonRows(results.map((product, index) => ({
-      text: String(index + 1),
-      callback_data: `shop:product:${product._id}`
-    })));
-    return reply(`🔎 «${query}» bo'yicha topilgan mahsulotlar:\n\n${results.map((product, index) =>
-      `${index + 1}. ${product.name} — ${fmtSum(product.price)}`
-    ).join("\n")}`, {
-      inline_keyboard: keyboard
-    });
-  }
-  return reply("Menyudan mahsulotlarni ko'rish, qidirish yoki yordam bo'limini tanlang.");
+  // Qidiruv rejimi yoqilmagan bo'lsa ham oddiy matn mahsulot qidiruvi deb qabul qilinadi
+  telegramCustomerSearches.delete(chatId);
+  if (command || !text)
+    return reply("Menyudan kerakli bo'limni tanlang yoki mahsulot nomini yozing.");
+  const query = text.trim().slice(0, 80);
+  if (query.length < 2)
+    return reply("🔎 Kamida 2 ta harfdan iborat mahsulot nomini yozing.");
+  if (!telegramSearchAllowed(chatId))
+    return reply("⏰ Juda ko'p so'rov yuborildi. Bir daqiqadan keyin qayta urinib ko'ring.");
+  const { results, correctedQuery } = await telegramCustomerSearch(query);
+  if (!results.length) return reply(
+    `🔎 «<b>${tgEsc(query)}</b>» bo'yicha hech narsa topilmadi.\n\nBoshqa so'z bilan yozib ko'ring yoki katalogni oching.`,
+    { inline_keyboard: [[telegramButton("Katalogni ochish", "🛍", { callback_data: "shop:categories", style: TG_BRAND_STYLE })]] });
+  const keyboard = telegramButtonRows(results.map((product, index) => ({
+    text: String(index + 1),
+    callback_data: `shop:product:${product._id}`
+  })), 4);
+  keyboard.push([telegramButton("Katalog", "🛍", { callback_data: "shop:categories" })]);
+  return reply(`🔎 <b>Qidiruv natijalari</b>\n<i>«${tgEsc(correctedQuery || query)}» · ${results.length} ta mahsulot</i>\n\n` +
+    results.map((product, index) => telegramProductListLine(product, index + 1)).join("\n\n") +
+    "\n\nℹ️ <i>Batafsil ko'rish uchun raqamni bosing</i>", { inline_keyboard: keyboard });
 }
 
 async function showTelegramSellerMenu(chatId, seller) {
   const keyboard = await defaultTelegramKeyboard(chatId, telegramSellerKeyboard);
+  const [total, active] = await Promise.all([
+    products.countDocuments({ sellerId: seller._id }),
+    products.countDocuments({ sellerId: seller._id, active: true })
+  ]);
   return telegramSellerSend(chatId,
-    `${seller.storeName} sotuvchi kabineti\n\nBu bot orqali faqat o'z mahsulotlaringizni ko'ring va boshqaring.`,
+    `🏪 <b>${tgEsc(seller.storeName)}</b>\n<i>Sotuvchi kabineti</i>\n\n` +
+    `🛍 Mahsulotlar: <b>${total}</b> · faol: <b>${active}</b>\n\n` +
+    "🛍 <b>Mahsulotlarim</b> — ro'yxat, narx va ombor\n" +
+    "🆔 <b>Mahsulot ID</b> — mahsulotni raqami bilan topish\n" +
+    "📦 <b>Buyurtma ID</b> — buyurtmani XR raqami bilan topish\n\n" +
+    "🔔 <i>Yangi buyurtmalar shu chatga avtomatik keladi.</i>",
     keyboard);
 }
 
@@ -1185,19 +1347,21 @@ async function showTelegramSellerProducts(chatId, seller, messageId = null, page
   const list = await products.find({ sellerId: seller._id }, { projection: PRODUCT_LIST_PROJECTION }).sort({ _id: -1 })
     .skip(page * pageSize).limit(pageSize).toArray();
   const text = list.length
-    ? `🛍 ${seller.storeName} — mahsulotlarim (${page + 1}/${pageCount}-sahifa):\n\n` + list.map(product =>
-      `ID: ${product._id} · ${product.active ? "✔️ Faol" : "🔓 Yashirin"} · ${product.name}\n${fmtSum(product.price)} · Omborda: ${product.stock}`
-    ).join("\n\n")
-    : `${seller.storeName} do'konida hali mahsulot yo'q.`;
+    ? `🛍 <b>Mahsulotlarim</b> · ${tgEsc(seller.storeName)}\n<i>${total} ta mahsulot${pageCount > 1 ? ` · ${page + 1}/${pageCount}-sahifa` : ""}</i>\n\n` +
+      list.map(product =>
+        `${product.active ? "👁" : "🙈"} <b>${tgEsc(product.name)}</b>\n` +
+        `     🆔 <code>${product._id}</code> · <b>${fmtSum(product.price)}</b> · ${product.stock > 0 ? `${product.stock} dona` : "<i>tugagan</i>"}`
+      ).join("\n\n") +
+      "\n\n<i>👁 — saytda ko'rinadi, 🙈 — yashirin. Boshqarish uchun mahsulotni tanlang.</i>"
+    : `🛍 <b>Mahsulotlarim</b>\n\n${tgEsc(seller.storeName)} do'konida hali mahsulot yo'q. Mahsulotni saytdagi sotuvchi kabinetidan qo'shing.`;
   const keyboard = list.map(product => [
-      telegramButton(product.active ? "Yashirish" : "Faollashtirish", "⚡️", { callback_data: `sp:${product._id}:toggle` }),
-      telegramButton("Tahrirlash", "🏷", { callback_data: `sp:${product._id}:edit` }),
-      telegramButton("Ombor", "🖥", { callback_data: `sp:${product._id}:stock` })
-    ]);
+    telegramButton(product.name.length > 28 ? `${product.name.slice(0, 27)}…` : product.name,
+      product.active ? "👁" : "🙈", { callback_data: `sp:${product._id}:open` })
+  ]);
   if (page > 0 || page + 1 < pageCount)
     keyboard.push([
       ...(page > 0 ? [telegramButton("Oldingi", "⬅️", { callback_data: `sp:${page - 1}:page` })] : []),
-      ...(page + 1 < pageCount ? [telegramButton("Keyingi", "🚚", { callback_data: `sp:${page + 1}:page` })] : [])
+      ...(page + 1 < pageCount ? [telegramButton("Keyingi", "➡️", { callback_data: `sp:${page + 1}:page`, style: "success" })] : [])
     ]);
   const replyMarkup = list.length
     ? { inline_keyboard: keyboard }
@@ -1211,12 +1375,22 @@ async function showTelegramSellerProducts(chatId, seller, messageId = null, page
 
 async function showTelegramSellerProduct(chatId, seller, product, messageId = null) {
   const category = CATEGORIES.find(item => item.id === product.cat)?.name || product.cat;
-  const text = `🛍 Mahsulot: ${product.name}\nID: ${product._id}\nHolat: ${product.active ? "Faol" : "Yashirin"}\nKategoriya: ${category}\nNarx: ${fmtSum(product.price)}\nEski narx: ${fmtSum(product.old)}\nOmbor: ${product.stock}\nRasm: ${product.image ? "Mavjud" : "Yo'q"}\n\nIzoh:\n${product.descr || "Kiritilmagan"}`;
+  const text = `${product.active ? "👁 <b>Saytda ko'rinadi</b>" : "🙈 <b>Yashirin</b> — xaridorlar ko'rmaydi"}\n\n` +
+    `<b>${tgEsc(product.name)}</b>\n` +
+    `🆔 <code>${product._id}</code> · ${telegramShopEmoji(product.cat)} ${tgEsc(category)}\n\n` +
+    `💸 Narx: <b>${fmtSum(product.price)}</b>${product.old > product.price ? `  <s>${fmtSum(product.old)}</s>` : ""}\n` +
+    `📦 Ombor: <b>${product.stock}</b> dona${product.stock <= 0 ? " · ⚠️ <i>tugagan</i>" : ""}\n` +
+    `🖼 Rasm: ${product.image ? "bor" : "<i>yo'q</i>"}\n\n` +
+    (product.descr ? `<blockquote expandable>${tgEsc(product.descr)}</blockquote>` : "<i>Tavsif kiritilmagan</i>");
   const replyMarkup = { inline_keyboard: [
-    [telegramButton(product.active ? "Yashirish" : "Faollashtirish", "⚡️", { callback_data: `sp:${product._id}:toggle` })],
-    [telegramButton("Barcha ma'lumotni tahrirlash", "🏷", { callback_data: `sp:${product._id}:edit` })],
-    [telegramButton("Rasmni almashtirish", "🔎", { callback_data: `sp:${product._id}:image` })],
-    [telegramButton("Omborni o'zgartirish", "🖥", { callback_data: `sp:${product._id}:stock` })]
+    [telegramButton(product.active ? "Yashirish" : "Saytda ko'rsatish", product.active ? "🙈" : "👁",
+      { callback_data: `sp:${product._id}:toggle`, ...(product.active ? {} : { style: "success" }) })],
+    [
+      telegramButton("Ombor", "📦", { callback_data: `sp:${product._id}:stock`, style: TG_BRAND_STYLE }),
+      telegramButton("Rasm", "🖼", { callback_data: `sp:${product._id}:image` })
+    ],
+    [telegramButton("Barcha ma'lumotni tahrirlash", "✏️", { callback_data: `sp:${product._id}:edit` })],
+    [telegramButton("Mahsulotlarim", "⬅️", { callback_data: "sp:0:page" })]
   ] };
   if (messageId) {
     await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text, reply_markup: replyMarkup });
@@ -1246,16 +1420,20 @@ function orderMapLink(order) {
   const { location } = order;
   if (!location || !Number.isFinite(location.lat) || !Number.isFinite(location.lng)) return "";
   const { lat, lng } = location;
-  return `\nXaritada ochish: https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=17/${lat}/${lng}`;
+  return ` · <a href="https://www.openstreetmap.org/?mlat=${lat}&mlon=${lng}#map=17/${lat}/${lng}">xaritada</a>`;
 }
 
 function sellerOrderDetails(seller, result) {
   const { order, items } = result;
-  const itemText = items.map(item =>
-    `• ${item.name} × ${item.q} — ${fmtSum(item.price * item.q)}`
-  );
+  const subtotal = items.reduce((sum, item) => sum + item.price * item.q, 0);
   return {
-    text: `🛒 Buyurtma ${order._id}\nDo'kon: ${seller.storeName}\nUmumiy holati: ${order.status}\n\nMijoz: ${order.name}\nTelefon: ${order.phone}\nManzil: ${order.city}, ${order.addr}${orderMapLink(order)}\nTo'lov: ${order.pay}\n\nSizning mahsulotlaringiz:\n${fitOrderLines(itemText, 2800)}\n\nEslatma: status o'zgarsa butun buyurtmaga ta'sir qiladi.`,
+    text: `📦 <b>Buyurtma</b> · <code>${order._id}</code>\n` +
+      `🏪 ${tgEsc(seller.storeName)} · 📅 ${telegramDate(order.created)}\n` +
+      `Holati: <b>${telegramStatus(order.status)}</b>\n\n` +
+      `${telegramOrderCustomer({ ...order, promo: null })}\n\n` +
+      `🛍 <b>Sizning mahsulotlaringiz</b>\n${fitOrderLines(items.map(telegramOrderLine), 2600)}\n` +
+      `💸 Jami: <b>${fmtSum(subtotal)}</b>\n\n` +
+      "ℹ️ <i>Holatni o'zgartirsangiz, butun buyurtma holati o'zgaradi.</i>",
     replyMarkup: orderStatusKeyboard("so", order)
   };
 }
@@ -1281,7 +1459,7 @@ async function showTelegramSellerOrder(chatId, seller, orderId, messageId = null
   const text = found
     ? sellerOrderDetails(seller, found)
     : {
-      text: "Bu ID bo'yicha sizga tegishli buyurtma topilmadi.",
+      text: "⚠️ <b>Buyurtma topilmadi</b>\n\nBu raqam bo'yicha sizga tegishli buyurtma yo'q. Raqam <code>XR1234567</code> ko'rinishida bo'ladi.",
       replyMarkup: await defaultTelegramKeyboard(chatId, telegramSellerKeyboard)
     };
   if (messageId) {
@@ -1338,9 +1516,9 @@ function telegramPeriodRange(period, now = new Date()) {
   };
 }
 
-async function showTelegramReport(chatId, period) {
+async function showTelegramReport(chatId, period, messageId = null) {
   if (!["today", "week", "month"].includes(period))
-    return telegramSend(chatId, "Hisobot davri noto'g'ri. /report today|week|month");
+    return telegramSend(chatId, "⚠️ Hisobot davri noto'g'ri. Foydalanish: <code>/report today</code>, <code>week</code> yoki <code>month</code>");
   const range = telegramPeriodRange(period);
   const match = { created: { $gte: range.start, $lte: range.end }, status: { $ne: "Bekor qilindi" } };
   const [summary, topProducts] = await Promise.all([
@@ -1356,25 +1534,38 @@ async function showTelegramReport(chatId, period) {
   ]);
   const totals = summary[0] || { orders: 0, revenue: 0 };
   const productsText = topProducts.length
-    ? topProducts.map((product, index) => `${index + 1}. ${product._id} — ${product.quantity} dona`).join("\n")
-    : "Sotuv bo'lmadi.";
-  await telegramSend(chatId,
-    `🪙 ${range.label} hisoboti\nBuyurtmalar: ${totals.orders}\nTushum: ${fmtSum(totals.revenue)}\n\nKo'p sotilganlar:\n${productsText}`);
+    ? topProducts.map((product, index) =>
+      `<b>${index + 1}.</b> ${tgEsc(product._id)} — <b>${product.quantity}</b> dona · ${fmtSum(product.revenue)}`).join("\n")
+    : "<i>Bu davrda sotuv bo'lmadi.</i>";
+  const average = totals.orders ? totals.revenue / totals.orders : 0;
+  const reportText =
+    `📊 <b>Savdo hisoboti · ${range.label}</b>\n<i>${telegramDate(range.start)} — ${telegramDate(range.end)}</i>\n\n` +
+    `📦 Buyurtmalar: <b>${totals.orders}</b>\n` +
+    `💸 Tushum: <b>${fmtSum(totals.revenue)}</b>\n` +
+    `🪙 O'rtacha chek: <b>${fmtSum(average)}</b>\n\n` +
+    `⭐️ <b>Eng ko'p sotilganlar</b>\n${productsText}\n\n<i>Bekor qilingan buyurtmalar hisobga olinmagan.</i>`;
+  const reportMarkup = { inline_keyboard: [[
+      telegramButton("Bugun", "⏰", { callback_data: "report:today", ...(period === "today" ? { style: "success" } : {}) }),
+      telegramButton("Hafta", "📅", { callback_data: "report:week", ...(period === "week" ? { style: "success" } : {}) }),
+      telegramButton("Oy", "📊", { callback_data: "report:month", ...(period === "month" ? { style: "success" } : {}) })
+    ]] };
+  if (messageId) await tgCall("editMessageText", { chat_id: chatId, message_id: messageId, text: reportText, reply_markup: reportMarkup });
+  else await telegramSend(chatId, reportText, reportMarkup);
 }
 
 async function showTelegramReportMenu(chatId) {
-  await telegramSend(chatId, "🪙 Hisobot davrini tanlang:", {
+  await telegramSend(chatId, "📊 <b>Savdo hisoboti</b>\n\nQaysi davr uchun hisobot kerak?", {
     inline_keyboard: [[
-      telegramButton("Bugun", "⏰", { callback_data: "report:today" }),
-      telegramButton("Hafta", "📍", { callback_data: "report:week" }),
-      telegramButton("Oy", "⭐️", { callback_data: "report:month" })
+      telegramButton("Bugun", "⏰", { callback_data: "report:today", style: TG_BRAND_STYLE }),
+      telegramButton("Hafta", "📅", { callback_data: "report:week", style: "success" }),
+      telegramButton("Oy", "📊", { callback_data: "report:month", style: "success" })
     ]]
   });
 }
 
 async function showTelegramMessageStats(chatId) {
   const campaigns = await messageCampaigns.find().sort({ created: -1 }).limit(10).toArray();
-  if (!campaigns.length) return telegramSend(chatId, "Hozircha ommaviy xabar kampaniyalari yo'q.");
+  if (!campaigns.length) return telegramSend(chatId, "📩 <b>Xabar statistikasi</b>\n\nHozircha ommaviy xabar yuborilmagan. Birinchisini <b>Ommaviy xabar</b> tugmasi bilan yuboring.");
   const lines = await Promise.all(campaigns.map(async campaign => {
     const [stats] = await messages.aggregate([
       { $match: { campaignId: campaign._id } },
@@ -1382,10 +1573,11 @@ async function showTelegramMessageStats(chatId) {
     ]).toArray();
     const delivered = stats?.delivered || 0;
     const read = stats?.read || 0;
-    const date = new Date(campaign.created).toLocaleString("uz-UZ");
-    return `${date} · ${campaign.title}\nYetkazildi: ${delivered}/${campaign.recipientCount} · O'qildi: ${read}`;
+    const percent = delivered ? Math.round(read / delivered * 100) : 0;
+    return `📣 <b>${tgEsc(campaign.title)}</b>\n<i>${telegramDate(campaign.created)}</i>\n` +
+      `📩 Yetkazildi: <b>${delivered}/${campaign.recipientCount}</b> · 👁 O'qildi: <b>${read}</b> (${percent}%)`;
   }));
-  await telegramSend(chatId, `So'nggi ommaviy xabarlar:\n\n${lines.join("\n\n")}`);
+  await telegramSend(chatId, `📩 <b>Xabar statistikasi</b>\n<i>So'nggi ${campaigns.length} ta ommaviy xabar</i>\n\n${lines.join("\n\n")}`);
 }
 
 async function sendTelegramBroadcast(chatId, draft) {
@@ -1394,7 +1586,7 @@ async function sendTelegramBroadcast(chatId, draft) {
   let campaignCreated = false;
   try {
     recipients = await users.find({ role: "user" }, { projection: { _id: 1 } }).toArray();
-    if (!recipients.length) return telegramSend(chatId, "Xabar yuborilmadi: foydalanuvchilar topilmadi.");
+    if (!recipients.length) return telegramSend(chatId, "⚠️ Xabar yuborilmadi: saytda foydalanuvchilar yo'q.");
     await messageCampaigns.insertOne({
       _id: campaignId, title: draft.title, body: draft.body,
       recipientCount: recipients.length, sentCount: 0, status: "sending",
@@ -1419,33 +1611,36 @@ async function sendTelegramBroadcast(chatId, draft) {
     });
     console.error("Telegram ommaviy xabari to'liq yuborilmadi:", error);
     await telegramSend(chatId, campaignCreated
-      ? `Ommaviy xabar qisman yuborildi: ${delivered}/${recipients.length}. /messagestats orqali holatni tekshiring.`
-      : "Ommaviy xabar yuborilmadi. Server logini tekshiring va qayta urinib ko'ring.");
+      ? `⚠️ <b>Qisman yuborildi</b>: ${delivered}/${recipients.length}\n\nHolatni <b>Xabar statistikasi</b> bo'limida tekshiring.`
+      : "❌ <b>Ommaviy xabar yuborilmadi</b>\n\nServer logini tekshiring va qayta urinib ko'ring.");
     return;
   }
   await telegramSend(chatId,
-    `Ommaviy xabar yuborildi.\nKampaniya: ${String(campaignId)}\nYetkazildi: ${recipients.length}/${recipients.length}\nO'qilganlar holatini /messagestats orqali ko'ring.`);
+    `✔️ <b>Ommaviy xabar yuborildi!</b>\n\n📩 Yetkazildi: <b>${recipients.length}/${recipients.length}</b>\n🆔 <code>${String(campaignId)}</code>\n\n<i>Necha kishi o'qiganini «Xabar statistikasi» da ko'ring.</i>`);
 }
 
 function telegramPromoDetails(p) {
-  const discount = p.type === "percent" ? `${p.value}%` : fmtSum(p.value);
-  const expiry = p.expiresAt ? new Date(p.expiresAt).toLocaleDateString("uz-UZ") : "muddatsiz";
-  const totalLimit = p.maxUses == null ? "cheksiz" : `${p.usedCount || 0}/${p.maxUses}`;
-  const userLimit = p.perUserLimit == null ? "cheksiz" : `${p.perUserLimit}/user`;
-  const threshold = p.minOrderAmount ? `xarid ≥ ${fmtSum(p.minOrderAmount)}` : "minimal xarid yo'q";
-  return `${p.code} — ${discount} · ${p.active ? "faol" : "o'chirilgan"} · jami ${totalLimit} · user ${userLimit} · ${threshold} · ${expiry}${p.firstOrderOnly || p.code === "XARID10" ? " · faqat 1-xarid" : ""}`;
+  const discount = p.type === "percent" ? `−${p.value}%` : `−${fmtSum(p.value)}`;
+  const expired = p.expiresAt && new Date(p.expiresAt) < new Date();
+  const expiry = p.expiresAt ? `${telegramDate(p.expiresAt, false)} gacha${expired ? " (muddati o'tgan)" : ""}` : "muddatsiz";
+  const totalLimit = p.maxUses == null ? `${p.usedCount || 0} marta ishlatilgan` : `${p.usedCount || 0}/${p.maxUses} ishlatilgan`;
+  const userLimit = p.perUserLimit == null ? "" : ` · 1 kishiga ${p.perUserLimit} marta`;
+  const threshold = p.minOrderAmount ? ` · ${fmtSum(p.minOrderAmount)}dan` : "";
+  return `${p.active && !expired ? "✔️" : "🚫"} <code>${tgEsc(p.code)}</code> <b>${discount}</b>${p.firstOrderOnly || p.code === "XARID10" ? " · <i>1-xarid uchun</i>" : ""}\n` +
+    `     <i>${totalLimit}${userLimit}${threshold} · ${expiry}</i>`;
 }
 
 async function showTelegramPromos(chatId, messageId) {
   const list = await promos.find().sort({ created: -1 }).limit(20).toArray();
   const total = await promos.countDocuments();
   const text = list.length
-    ? `🎁 Promokodlar (${Math.min(total, list.length)}/${total}):\n\n${list.map(telegramPromoDetails).join("\n")}`
-    : "Promokodlar yo'q. Yangi kod qo'shish uchun /addpromo yuboring.";
+    ? `🏷 <b>Promokodlar</b>\n<i>${total > list.length ? `So'nggi ${list.length} tasi · jami ${total}` : `Jami ${total} ta`} · ✔️ faol, 🚫 o'chiq</i>\n\n${list.map(telegramPromoDetails).join("\n\n")}`
+    : "🏷 <b>Promokodlar</b>\n\nHozircha promokod yo'q. <b>Promokod qo'shish</b> tugmasi bilan yarating.";
   const replyMarkup = list.length ? {
     inline_keyboard: list.map(p => [
-      telegramButton(`${p.active ? "To'xtatish" : "Yoqish"} · ${p.code}`, "⚡️", { callback_data: `promo:${p.code}:toggle` }),
-      telegramButton("O'chirish", "🏷", { callback_data: `promo:${p.code}:delete`, style: "danger" })
+      telegramButton(`${p.active ? "To'xtatish" : "Yoqish"} · ${p.code}`, p.active ? "🚫" : "✔️",
+        { callback_data: `promo:${p.code}:toggle`, ...(p.active ? {} : { style: "success" }) }),
+      telegramButton("O'chirish", "🗑", { callback_data: `promo:${p.code}:delete`, style: "danger" })
     ])
   } : messageId ? { inline_keyboard: [] } : null;
   if (messageId) {
@@ -1470,20 +1665,27 @@ async function findTelegramUser(query) {
   ]);
   const orderInfo = recentOrders.length
     ? recentOrders.map(order => {
-      const items = order.items.map(item => `${item.name} × ${item.q}`).join(", ").slice(0, 100);
-      return `• ${order._id} · ${order.status} · ${fmtSum(order.total)} · ${new Date(order.created).toLocaleDateString("uz-UZ")}\n  ${items}\n  ${order.city}, ${order.addr}`.slice(0, 350);
+      const items = order.items.map(item => `${item.name} × ${item.q}`).join(", ");
+      return `${TELEGRAM_STATUS_ICONS[order.status] || "🔔"} <code>${order._id}</code> · <b>${fmtSum(order.total)}</b> · ${telegramDate(order.created, false)}\n` +
+        `     <i>${tgEsc(items.length > 90 ? `${items.slice(0, 89)}…` : items)}</i>`;
     }).join("\n")
-    : "Buyurtmalari yo'q.";
-  const moreOrders = totalOrders > recentOrders.length ? `\nSo'nggi ${recentOrders.length} ta ko'rsatildi.` : "";
+    : "<i>Hali buyurtma bermagan.</i>";
+  const moreOrders = totalOrders > recentOrders.length ? `\n<i>So'nggi ${recentOrders.length} tasi ko'rsatildi.</i>` : "";
   return {
     user,
-    text: `🫂 Foydalanuvchi ma'lumotlari\nID: ${user.userCode}\nIsm: ${user.name}\nTelefon: ${user.phone} (${user.phoneVerifiedAt ? "tasdiqlangan" : "tasdiqlanmagan"})\nRol: ${user.role}\nRo'yxatdan o'tgan: ${user.created ? new Date(user.created).toLocaleString("uz-UZ") : "Noma'lum"}\nSaytdagi holati: ${user.blockedAt ? "Bloklangan" : "Faol"}\nJami buyurtmalar: ${totalOrders}\n\nBuyurtmalar:\n${orderInfo}${moreOrders}`,
+    text: `👤 <b>${tgEsc(user.name)}</b>${user.blockedAt ? "  · 🔒 <b>bloklangan</b>" : ""}\n\n` +
+      `🆔 <code>${user.userCode}</code>\n` +
+      `📞 <code>${tgEsc(user.phone)}</code> · ${user.phoneVerifiedAt ? "✔️ tasdiqlangan" : "<i>tasdiqlanmagan</i>"}\n` +
+      `📅 Ro'yxatdan o'tgan: ${user.created ? telegramDate(user.created) : "noma'lum"}\n` +
+      `📦 Jami buyurtmalar: <b>${totalOrders}</b>\n\n` +
+      `<b>So'nggi buyurtmalar</b>\n${orderInfo}${moreOrders}`,
     replyMarkup: {
       inline_keyboard: [
-        [telegramButton("Xabar yuborish", "💬", { callback_data: `usr:${user.userCode}:message` })],
-        [telegramButton("Vaqtinchalik parol berish", "🔓", { callback_data: `usr:${user.userCode}:reset` })],
-        [telegramButton(user.blockedAt ? "Blokdan chiqarish" : "Saytdan bloklash", user.blockedAt ? "✔️" : "⚡️",
-          { callback_data: `usr:${user.userCode}:${user.blockedAt ? "unblock" : "block"}` })]
+        [telegramButton("Xabar yuborish", "📩", { callback_data: `usr:${user.userCode}:message`, style: "success" })],
+        [telegramButton("Vaqtinchalik parol", "🔓", { callback_data: `usr:${user.userCode}:reset` })],
+        [user.blockedAt
+          ? telegramButton("Blokdan chiqarish", "🔓", { callback_data: `usr:${user.userCode}:unblock`, style: "success" })
+          : telegramButton("Saytdan bloklash", "🔒", { callback_data: `usr:${user.userCode}:block`, style: "danger" })]
       ]
     }
   };
@@ -1494,12 +1696,12 @@ async function findTelegramOrder(query) {
   if (!/^XR\d{7}$/.test(id)) return null;
   const order = await orders.findOne({ _id: id });
   if (!order) return null;
-  const itemLines = order.items.map(item => `• ${item.name} × ${item.q} — ${fmtSum(item.price * item.q)}`);
-  const header = `🛒 Buyurtma ${order._id}\nHolati: ${order.status}\nSana: ${new Date(order.created).toLocaleString("uz-UZ")}\n\nMijoz: ${order.name}\nTelefon: ${order.phone}\nManzil: ${order.city}, ${order.addr}${orderMapLink(order)}\nTo'lov: ${order.pay}${order.promo ? `\nPromokod: ${order.promo}` : ""}\n\n`;
-  const items = fitOrderLines(itemLines, 3700 - header.length);
+  const header = `📦 <b>Buyurtma</b> · <code>${order._id}</code>\n📅 ${telegramDate(order.created)}\n` +
+    `Holati: <b>${telegramStatus(order.status)}</b>\n\n${telegramOrderCustomer(order)}\n\n🛍 <b>Mahsulotlar</b>\n`;
+  const items = fitOrderLines(order.items.map(telegramOrderLine), 3500 - header.length);
   return {
     order,
-    text: `${header}${items}\n\nJami: ${fmtSum(order.total)}`,
+    text: `${header}${items}\n\n💸 Jami: <b>${fmtSum(order.total)}</b>`,
     replyMarkup: orderStatusKeyboard("ord", order)
   };
 }
@@ -1559,7 +1761,7 @@ async function handleTelegramSellerMessage(message, seller, command, text) {
   }
   if (command === "cancel") {
     telegramSellerFlows.delete(chatId);
-    return reply("Amal bekor qilindi.");
+    return reply("Amal bekor qilindi. Menyudan kerakli bo'limni tanlang.");
   }
   if (command === "products" || command === "mahsulotlar" || text === TELEGRAM_SELLER_PRODUCTS_BUTTON) {
     telegramSellerFlows.delete(chatId);
@@ -1572,81 +1774,81 @@ async function handleTelegramSellerMessage(message, seller, command, text) {
     if (message.text && command && message.text.trim().split(/\s+/).length > 1) {
       const id = message.text.trim().split(/\s+/).slice(1).join(" ");
       if (action === "searchProduct") {
-        if (!/^\d{1,12}$/.test(id)) return reply("Mahsulot ID raqamini yuboring.");
+        if (!/^\d{1,12}$/.test(id)) return reply("🆔 Mahsulot ID raqamini yuboring. Masalan: <code>125</code>");
         const product = await products.findOne({ _id: Number(id), sellerId: seller._id });
-        if (!product) return reply("Bu ID bo'yicha sizga tegishli mahsulot topilmadi.");
+        if (!product) return reply("⚠️ Bu ID bo'yicha sizga tegishli mahsulot topilmadi.");
         telegramSellerFlows.delete(chatId);
         return showTelegramSellerProduct(message.chat.id, seller, product);
       }
       const orderId = id.toUpperCase();
-      if (!/^XR\d{7}$/.test(orderId)) return reply("Buyurtma ID XR1234567 ko'rinishida yuboring.");
+      if (!/^XR\d{7}$/.test(orderId)) return reply("📦 Buyurtma raqamini <code>XR1234567</code> ko'rinishida yuboring.");
       telegramSellerFlows.delete(chatId);
       return showTelegramSellerOrder(message.chat.id, seller, orderId);
     }
     telegramSellerFlows.set(chatId, { action, expiresAt: Date.now() + 10 * 60 * 1000 });
     return reply(action === "searchProduct"
-      ? "Mahsulot ID raqamini yuboring. Bekor qilish: /cancel"
-      : "Buyurtma ID sini XR1234567 ko'rinishida yuboring. Bekor qilish: /cancel");
+      ? "🆔 <b>Mahsulotni topish</b>\n\nMahsulot ID raqamini yuboring. Masalan: <code>125</code>\n\n<i>Bekor qilish: /cancel</i>"
+      : "📦 <b>Buyurtmani topish</b>\n\nBuyurtma raqamini yuboring. Masalan: <code>XR1234567</code>\n\n<i>Bekor qilish: /cancel</i>");
   }
   const flow = telegramSellerFlows.get(chatId);
-  if (!flow || command) return reply("Kerakli amalni menyudan tanlang.");
+  if (!flow || command) return reply("Kerakli amalni pastdagi menyudan tanlang.");
   if (Date.now() > flow.expiresAt) {
     telegramSellerFlows.delete(chatId);
-    return reply("Tahrirlash muddati tugadi. Mahsulotlarim menyusidan qaytadan boshlang.");
+    return reply("⏰ Kutish vaqti tugadi. <b>Mahsulotlarim</b> menyusidan qaytadan boshlang.");
   }
   if (flow.action === "searchProduct") {
-    if (!/^\d{1,12}$/.test(text)) return reply("Mahsulot ID raqamini butun son ko'rinishida yuboring.");
+    if (!/^\d{1,12}$/.test(text)) return reply("🆔 Mahsulot ID faqat raqamlardan iborat. Masalan: <code>125</code>");
     const found = await products.findOne({ _id: Number(text), sellerId: seller._id });
     telegramSellerFlows.delete(chatId);
-    if (!found) return reply("Bu ID bo'yicha sizga tegishli mahsulot topilmadi.");
+    if (!found) return reply("⚠️ Bu ID bo'yicha sizga tegishli mahsulot topilmadi.");
     return showTelegramSellerProduct(message.chat.id, seller, found);
   }
   if (flow.action === "searchOrder") {
     const orderId = text.toUpperCase();
-    if (!/^XR\d{7}$/.test(orderId)) return reply("Buyurtma ID XR1234567 ko'rinishida yuboring.");
+    if (!/^XR\d{7}$/.test(orderId)) return reply("📦 Buyurtma raqamini <code>XR1234567</code> ko'rinishida yuboring.");
     telegramSellerFlows.delete(chatId);
     return showTelegramSellerOrder(message.chat.id, seller, orderId);
   }
   const product = await products.findOne({ _id: flow.productId, sellerId: seller._id });
   if (!product) {
     telegramSellerFlows.delete(chatId);
-    return reply("Mahsulot topilmadi yoki sizga tegishli emas.");
+    return reply("⚠️ Mahsulot topilmadi yoki sizga tegishli emas.");
   }
   if (flow.action === "stock") {
     if (!/^\d{1,6}$/.test(text))
-      return reply("Ombor sonini 0 dan 999999 gacha butun son qilib yuboring. Bekor qilish: /cancel");
+      return reply("📦 Ombor sonini 0 dan 999 999 gacha butun son bilan yuboring. Masalan: <code>25</code>\n\n<i>Bekor qilish: /cancel</i>");
     const stock = Number(text);
     const result = await products.updateOne(
       { _id: product._id, sellerId: seller._id },
       { $set: { stock } }
     );
     if (!result.modifiedCount && product.stock !== stock)
-      return reply("Ombor sonini saqlab bo'lmadi. Qayta urinib ko'ring.");
+      return reply("⚠️ Ombor sonini saqlab bo'lmadi. Qayta urinib ko'ring.");
     telegramSellerFlows.delete(chatId);
-    return reply(`«${product.name}» ombori ${stock} taga o'zgartirildi.`);
+    return reply(`✔️ <b>Ombor yangilandi</b>\n\n${tgEsc(product.name)}: <b>${stock}</b> dona`);
   }
   if (flow.action === "image") {
     if (!message.photo?.length && !message.document)
-      return reply("Mahsulot uchun JPG, PNG yoki WebP rasm yuboring. Bekor qilish: /cancel");
+      return reply("🖼 Mahsulot uchun JPG, PNG yoki WebP rasm yuboring.\n\n<i>Bekor qilish: /cancel</i>");
     let image;
     try { image = await telegramSellerProductImage(message); }
-    catch (error) { return reply(`${error.message}\nBoshqa rasm yuboring yoki /cancel bosing.`); }
+    catch (error) { return reply(`⚠️ ${tgEsc(error.message)}\n\nBoshqa rasm yuboring yoki /cancel bosing.`); }
     const result = await products.updateOne(
       { _id: product._id, sellerId: seller._id },
       { $set: { image } }
     );
-    if (!result.matchedCount) return reply("Mahsulot topilmadi yoki rasm saqlanmadi.");
+    if (!result.matchedCount) return reply("⚠️ Mahsulot topilmadi yoki rasm saqlanmadi.");
     telegramSellerFlows.delete(chatId);
-    return reply(`«${product.name}» rasmi yangilandi.`);
+    return reply(`✔️ <b>Rasm yangilandi</b>\n\n${tgEsc(product.name)}`);
   }
   if (flow.action === "edit") {
     const fields = text.split("|").map(value => value.trim());
     if (fields.length < 6 || !fields[0] || !fields[1] || !fields[2] || !fields[3] || !fields[4])
-      return reply("Format: Nomi | Kategoriya ID | Narxi | Eski narxi | Ombor | Tavsif | Teglar (ixtiyoriy)\nBekor qilish: /cancel");
+      return reply("⚠️ <b>Format noto'g'ri</b>\n\n<code>Nomi | Kategoriya ID | Narxi | Eski narxi | Ombor | Tavsif | Teglar</code>\n\n<i>Teglar ixtiyoriy. Bekor qilish: /cancel</i>");
     if (!/^\d{1,12}$/.test(fields[2]) || !/^\d{1,12}$/.test(fields[3]) ||
         !/^\d{1,6}$/.test(fields[4]) ||
         !Number.isSafeInteger(Number(fields[2])) || !Number.isSafeInteger(Number(fields[3])))
-      return reply("Narx va omborni butun son bilan kiriting.\nFormat: Nomi | Kategoriya ID | Narxi | Eski narxi | Ombor | Tavsif | Teglar (ixtiyoriy)");
+      return reply("⚠️ Narx va omborni butun son bilan kiriting.\n\n<code>Nomi | Kategoriya ID | Narxi | Eski narxi | Ombor | Tavsif | Teglar</code>");
     let updatedProduct;
     try {
       updatedProduct = readProduct({
@@ -1661,7 +1863,7 @@ async function handleTelegramSellerMessage(message, seller, command, text) {
         active: product.active
       });
     } catch (error) {
-      return reply(`${error.message}\nQayta yuboring: Nomi | Kategoriya ID | Narxi | Eski narxi | Ombor | Tavsif | Teglar (ixtiyoriy)`);
+      return reply(`⚠️ ${tgEsc(error.message)}\n\nQayta yuboring:\n<code>Nomi | Kategoriya ID | Narxi | Eski narxi | Ombor | Tavsif | Teglar</code>`);
     }
     const indexedProduct = await attachProductEmbedding({ ...product, ...updatedProduct });
     const result = await products.updateOne(
@@ -1678,12 +1880,12 @@ async function handleTelegramSellerMessage(message, seller, command, text) {
       } }
     );
     if (!result.matchedCount)
-      return reply("Mahsulot o'zgarmadi yoki saqlashda xatolik yuz berdi.");
+      return reply("⚠️ Mahsulot o'zgarmadi yoki saqlashda xatolik yuz berdi.");
     telegramSellerFlows.delete(chatId);
-    return reply(`«${product.name}» ma'lumotlari yangilandi.`);
+    return reply(`✔️ <b>Mahsulot yangilandi</b>\n\n${tgEsc(updatedProduct.name)} · <b>${fmtSum(updatedProduct.price)}</b>`);
   }
   telegramSellerFlows.delete(chatId);
-  return reply("Amal topilmadi. Mahsulotlarim menyusidan qaytadan boshlang.");
+  return reply("⚠️ Amal topilmadi. <b>Mahsulotlarim</b> menyusidan qaytadan boshlang.");
 }
 
 async function resetUserPassword(userCode) {
@@ -1731,7 +1933,15 @@ async function changeOrderStatus(id, status) {
   if (status === "Bekor qilindi")
     for (const item of order.items)
       await products.updateOne({ _id: item.id }, { $inc: { stock: item.q, sold: -item.q } });
-  notifyCustomerSoon(order.userId, `🔔 ${order._id} raqamli buyurtmangiz holati: ${status}`);
+  const statusNotes = {
+    "Yig'ilmoqda": "Buyurtmangizni yig'ishni boshladik.",
+    "Yo'lda": "Kuryer yo'lda — telefoningiz yoningizda bo'lsin.",
+    "Yetkazildi": "Xaridingiz uchun rahmat! Mahsulotga saytda baho qoldirishingiz mumkin.",
+    "Bekor qilindi": "Savollar bo'lsa, «Yordam» bo'limi orqali yozing."
+  };
+  notifyCustomerSoon(order.userId,
+    `🔔 <b>Buyurtma holati yangilandi</b>\n\n🆔 <code>${order._id}</code>\n<b>${telegramStatus(status)}</b>` +
+    (statusNotes[status] ? `\n\n<i>${statusNotes[status]}</i>` : ""));
   return { order: updated };
 }
 
@@ -1741,7 +1951,7 @@ async function askTelegramConfirm(callback, question, confirmData, backData) {
   await tgCall("editMessageReplyMarkup", {
     chat_id: callback.message.chat.id, message_id: callback.message.message_id,
     reply_markup: { inline_keyboard: [
-      [telegramButton(question, "⚡️", { callback_data: confirmData, style: "danger" })],
+      [telegramButton(question, "⚠️", { callback_data: confirmData, style: "danger" })],
       [telegramButton("Yo'q, ortga", "⬅️", { callback_data: backData })]
     ] }
   });
@@ -1756,7 +1966,7 @@ async function handleTelegramCallback(callback) {
   const [type, id, action, confirmed] = String(callback.data || "").split(":");
   const validStatus = action === "back" || (/^\d$/.test(action) && Number(action) < STATUSES.length);
   const needsCancelConfirm = Number(action) === CANCEL_STATUS_INDEX && confirmed !== "yes";
-  if (type === "sp" && (action === "page" || (/^\d+$/.test(id) && ["toggle", "edit", "stock", "image"].includes(action)))) {
+  if (type === "sp" && (action === "page" || (/^\d+$/.test(id) && ["open", "toggle", "edit", "stock", "image"].includes(action)))) {
     const chatId = String(callback.message?.chat?.id || "");
     const seller = await sellers.findOne({ telegramChatId: chatId, status: "approved" });
     if (!seller || String(callback.from?.id) !== String(seller.telegramChatId)) {
@@ -1776,6 +1986,11 @@ async function handleTelegramCallback(callback) {
     const product = await products.findOne({ _id: productId, sellerId: seller._id });
     if (!product) {
       await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Mahsulot topilmadi." });
+      return;
+    }
+    if (action === "open") {
+      await tgCall("answerCallbackQuery", { callback_query_id: callback.id });
+      await showTelegramSellerProduct(chatId, seller, product, callback.message.message_id);
       return;
     }
     if (action === "toggle") {
@@ -1804,7 +2019,7 @@ async function handleTelegramCallback(callback) {
       });
       await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Rasm yuboring." });
       await telegramSellerSend(callback.message.chat.id,
-        `«${product.name}» uchun JPG, PNG yoki WebP rasm yuboring (5 MB gacha).\nBekor qilish: /cancel`);
+        `🖼 <b>Rasmni almashtirish</b>\n\n${tgEsc(product.name)} uchun JPG, PNG yoki WebP rasm yuboring (5 MB gacha).\n\n<i>Bekor qilish: /cancel</i>`);
       return;
     }
     telegramSellerFlows.set(chatId, {
@@ -1817,8 +2032,10 @@ async function handleTelegramCallback(callback) {
       text: action === "edit" ? "Mahsulotni tahrirlash" : "Omborni o'zgartirish"
     });
     await telegramSellerSend(callback.message.chat.id, action === "edit"
-      ? `«${product.name}» ni tahrirlash uchun quyidagi formatda yuboring:\nNomi | Kategoriya ID | Narxi | Eski narxi | Ombor | Tavsif\n\nHozirgi qiymat (nusxalab o'zgartiring):\n${product.name} | ${product.cat} | ${product.price} | ${product.old} | ${product.stock} | ${product.descr || ""}\n\nKategoriya ID: ${CATEGORIES.map(category => `${category.id} (${category.name})`).join(", ")}\n\nBekor qilish: /cancel`
-      : `«${product.name}» uchun yangi ombor sonini yuboring (0–999999).\n\nBekor qilish: /cancel`);
+      ? `✏️ <b>Mahsulotni tahrirlash</b>\n\nYangi ma'lumotni bitta xabarda shu tartibda yuboring:\n<code>Nomi | Kategoriya ID | Narxi | Eski narxi | Ombor | Tavsif</code>\n\n` +
+        `Hozirgi qiymat — bosib nusxalang va o'zgartiring:\n<code>${tgEsc(`${product.name} | ${product.cat} | ${product.price} | ${product.old} | ${product.stock} | ${product.descr || ""}`)}</code>\n\n` +
+        `Kategoriya ID lari:\n${CATEGORIES.map(category => `<code>${category.id}</code> — ${tgEsc(category.name)}`).join("\n")}\n\n<i>Bekor qilish: /cancel</i>`
+      : `📦 <b>Omborni o'zgartirish</b>\n\n${tgEsc(product.name)}\nHozir: <b>${product.stock}</b> dona\n\nYangi sonni yuboring (0–999 999).\n\n<i>Bekor qilish: /cancel</i>`);
     return;
   }
   if (type === "so" && /^XR\d{7}$/.test(id) && validStatus) {
@@ -1865,7 +2082,7 @@ async function handleTelegramCallback(callback) {
     await tgCall("editMessageText", {
       chat_id: callback.message.chat.id,
       message_id: callback.message.message_id,
-      text: `${callback.message.text}\n\nHolat: ${status === "approved" ? "✔️ Tasdiqlandi" : "Rad etildi"}`,
+      text: telegramSellerApplicationText(seller, status === "approved" ? "✔️ <b>Tasdiqlandi</b>" : "❌ <b>Rad etildi</b>"),
       reply_markup: { inline_keyboard: [] }
     });
     return;
@@ -1882,7 +2099,7 @@ async function handleTelegramCallback(callback) {
     telegramMessageFlows.set(chatId, id);
     await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Xabar yuborish rejimi yoqildi." });
     await telegramSend(callback.message.chat.id,
-      `Foydalanuvchi ${id} uchun xabarni quyidagi formatda yuboring:\nSarlavha | Xabar matni\n\nBekor qilish uchun /cancel yuboring.`);
+      `📩 <b>Shaxsiy xabar</b> · <code>${id}</code>\n\nXabarni bitta qatorda shu tartibda yozing:\n<code>Sarlavha | Xabar matni</code>\n\nXabar saytdagi «Xabarlar» bo'limiga tushadi.\n\n<i>Bekor qilish: /cancel</i>`);
     return;
   }
   if (type === "usr" && USER_CODE_PATTERN.test(id) && action === "back") {
@@ -1904,7 +2121,7 @@ async function handleTelegramCallback(callback) {
     }
     await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Parol yangilandi." });
     await telegramSend(callback.message.chat.id,
-      `Yangi vaqtinchalik parol: ${temporaryPassword}\n\nUni foydalanuvchiga maxfiy tarzda yuboring. U shu parol bilan kirgach, darhol yangisini o'rnatishi shart.`);
+      `🔓 <b>Vaqtinchalik parol</b> · <code>${id}</code>\n\n<code>${temporaryPassword}</code>\n\n<i>Bosib nusxalang va foydalanuvchiga maxfiy yuboring. U shu parol bilan kirgach, darhol yangisini o'rnatadi.</i>`);
     const info = await findTelegramUser(id);
     if (info) await tgCall("editMessageText", {
       chat_id: callback.message.chat.id,
@@ -1952,8 +2169,8 @@ async function handleTelegramCallback(callback) {
     return;
   }
   if (type === "report" && ["today", "week", "month"].includes(id)) {
-    await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Hisobot tayyorlanmoqda." });
-    await showTelegramReport(callback.message.chat.id, id);
+    await tgCall("answerCallbackQuery", { callback_query_id: callback.id });
+    await showTelegramReport(callback.message.chat.id, id, callback.message.message_id);
     return;
   }
   if (type === "bc" && ["confirm", "cancel"].includes(id)) {
@@ -1966,13 +2183,13 @@ async function handleTelegramCallback(callback) {
     if (Date.now() - draft.created > 10 * 60 * 1000) {
       telegramBroadcastDrafts.delete(chatId);
       await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Tasdiqlash vaqti tugadi." });
-      await telegramSend(chatId, "Ommaviy xabar tasdiqlash muddati tugadi. /broadcast bilan qaytadan boshlang.");
+      await telegramSend(chatId, "⏰ Tasdiqlash muddati tugadi. <b>Ommaviy xabar</b> tugmasi bilan qaytadan boshlang.");
       return;
     }
     if (id === "cancel") {
       telegramBroadcastDrafts.delete(chatId);
       await tgCall("answerCallbackQuery", { callback_query_id: callback.id, text: "Bekor qilindi." });
-      await telegramSend(chatId, "Ommaviy xabar bekor qilindi.");
+      await telegramSend(chatId, "❌ Ommaviy xabar bekor qilindi.");
       return;
     }
     draft.status = "sending";
@@ -2045,13 +2262,13 @@ async function handleTelegramUpdate(update) {
         },
         { returnDocument: "after" }
       );
-      if (!seller) return sellerReply("Telegram ulash kodi eskirgan, ishlatilgan yoki sotuvchi arizasi hali tasdiqlanmagan. Saytdagi sotuvchi kabinetidan yangi havola oling.");
+      if (!seller) return sellerReply("⚠️ <b>Havola ishlamadi</b>\n\nUlash kodi eskirgan, ishlatilgan yoki arizangiz hali tasdiqlanmagan. Saytdagi sotuvchi kabinetidan yangi havola oling.");
       return sellerReply(
-        `Telegram ulandi!\n${seller.storeName} do'konining yangi buyurtmalari shu chatga yuboriladi.`,
+        `✔️ <b>Telegram ulandi!</b>\n\n🏪 ${tgEsc(seller.storeName)} do'konining yangi buyurtmalari endi shu chatga keladi.\n\nPastdagi menyu orqali mahsulot va buyurtmalaringizni boshqaring.`,
         await defaultTelegramKeyboard(message.chat.id, telegramSellerKeyboard)
       );
     } catch (error) {
-      if (error.code === 11000) return sellerReply("Bu Telegram akkaunti boshqa sotuvchiga ulangan.");
+      if (error.code === 11000) return sellerReply("⚠️ Bu Telegram akkaunti boshqa sotuvchiga ulangan.");
       throw error;
     }
   }
@@ -2101,7 +2318,20 @@ async function handleTelegramUpdate(update) {
     telegramPromoFlows.delete(String(message.chat.id));
     telegramBroadcastFlows.delete(chatId);
     telegramBroadcastDrafts.delete(chatId);
-    await reply("🫂 Foydalanuvchi va 🛒 buyurtmalarni boshqaring.\n\n🎁 /promos — promokodlar\n/addpromo — yangi kod\n/editpromo — kodni tahrirlash\n🔎 /user — foydalanuvchini topish\n🛒 /buyurtma — buyurtmani topish\n🪙 /report today|week|month — savdo hisoboti\n🔔 /broadcast — barcha userlarga xabar yuborish\n💬 /messagestats — xabar kampaniyalari statistikasi\n/cancel — joriy amalni bekor qilish");
+    await reply(
+      "🛍 <b>Xaridor · Admin panel</b>\n<i>Pastdagi tugmalar yoki buyruqlar orqali boshqaring.</i>\n\n" +
+      "<b>Qidiruv</b>\n" +
+      "👤 /user — foydalanuvchi (telefon yoki ID)\n" +
+      "📦 /buyurtma — buyurtma (XR raqami)\n\n" +
+      "<b>Savdo</b>\n" +
+      "📊 /report — hisobot: bugun, hafta, oy\n" +
+      "🏷 /promos — promokodlar ro'yxati\n" +
+      "➕ /addpromo — yangi promokod\n" +
+      "✏️ /editpromo — promokodni tahrirlash\n\n" +
+      "<b>Xabarlar</b>\n" +
+      "📣 /broadcast — barcha foydalanuvchilarga xabar\n" +
+      "📩 /messagestats — yetkazilgan va o'qilganlar\n\n" +
+      "❌ /cancel — joriy amalni bekor qilish");
     return;
   }
   if (command === "cancel") {
@@ -2111,7 +2341,7 @@ async function handleTelegramUpdate(update) {
     telegramMessageFlows.delete(chatId);
     telegramBroadcastFlows.delete(chatId);
     telegramBroadcastDrafts.delete(chatId);
-    return reply("Joriy amal bekor qilindi.");
+    return reply("❌ Joriy amal bekor qilindi.");
   }
   if (command === "report" || text === TELEGRAM_REPORT_BUTTON) {
     telegramSearches.delete(chatId);
@@ -2136,27 +2366,27 @@ async function handleTelegramUpdate(update) {
     telegramMessageFlows.delete(chatId);
     telegramBroadcastDrafts.delete(chatId);
     telegramBroadcastFlows.add(chatId);
-    return reply("Barcha foydalanuvchilarga yuboriladigan xabarni shu formatda yozing:\nSarlavha | Xabar matni\n\nXabar yuborishdan oldin qabul qiluvchilar soni va matnni tasdiqlaysiz. Bekor qilish uchun /cancel.");
+    return reply("📣 <b>Ommaviy xabar</b>\n\nBarcha foydalanuvchilarga boradigan xabarni shu tartibda yozing:\n<code>Sarlavha | Xabar matni</code>\n\nYuborishdan oldin matn va qabul qiluvchilar sonini ko'rib, tasdiqlaysiz.\n\n<i>Bekor qilish: /cancel</i>");
   }
   if (telegramBroadcastFlows.has(chatId) && !command) {
     const separator = text.indexOf("|");
     const title = separator < 0 ? "" : text.slice(0, separator).trim();
     const body = separator < 0 ? "" : text.slice(separator + 1).trim();
     if (!title || !body || title.length > 100 || body.length > 2000)
-      return reply("Format noto'g'ri yoki matn juda uzun. 100 belgigacha sarlavha va 2000 belgigacha matn yuboring:\nSarlavha | Xabar matni");
+      return reply("⚠️ <b>Format noto'g'ri yoki matn juda uzun</b>\n\nSarlavha 100, matn 2000 belgigacha:\n<code>Sarlavha | Xabar matni</code>");
     const recipientCount = await users.countDocuments({ role: "user" });
     if (!recipientCount) {
       telegramBroadcastFlows.delete(chatId);
-      return reply("Xabar yuborilmadi: foydalanuvchilar topilmadi.");
+      return reply("⚠️ Xabar yuborilmadi: saytda foydalanuvchilar yo'q.");
     }
     telegramBroadcastFlows.delete(chatId);
     telegramBroadcastDrafts.set(chatId, { title, body, recipientCount, status: "ready", created: Date.now() });
     return telegramSend(chatId,
-      `🔔 Ommaviy xabarni tasdiqlang.\nQabul qiluvchilar: ${recipientCount}\n\nSarlavha: ${title}\n\n${body}`,
-      { inline_keyboard: [[
-        telegramButton(`Yuborish (${recipientCount})`, "✔️", { callback_data: "bc:confirm" }),
-        telegramButton("Bekor qilish", "⬅️", { callback_data: "bc:cancel", style: "danger" })
-      ]] });
+      `📣 <b>Ommaviy xabarni tasdiqlang</b>\n👤 Qabul qiluvchilar: <b>${recipientCount}</b> kishi\n\n<blockquote><b>${tgEsc(title)}</b>\n${tgEsc(body)}</blockquote>\n\n<i>Xabar saytdagi «Xabarlar» bo'limiga tushadi. Yuborilgach, qaytarib bo'lmaydi.</i>`,
+      { inline_keyboard: [
+        [telegramButton(`Yuborish · ${recipientCount} kishi`, "📣", { callback_data: "bc:confirm", style: "success" })],
+        [telegramButton("Bekor qilish", "❌", { callback_data: "bc:cancel", style: "danger" })]
+      ] });
   }
   if (telegramMessageFlows.has(chatId) && !command) {
     const userCode = telegramMessageFlows.get(chatId);
@@ -2164,11 +2394,11 @@ async function handleTelegramUpdate(update) {
     const title = separator < 0 ? "" : text.slice(0, separator).trim();
     const body = separator < 0 ? "" : text.slice(separator + 1).trim();
     if (!title || !body || title.length > 100 || body.length > 2000)
-      return reply("Format noto'g'ri yoki matn juda uzun. 100 belgigacha sarlavha va 2000 belgigacha matn yuboring:\nSarlavha | Xabar matni");
+      return reply("⚠️ <b>Format noto'g'ri yoki matn juda uzun</b>\n\nSarlavha 100, matn 2000 belgigacha:\n<code>Sarlavha | Xabar matni</code>");
     const user = await users.findOne({ userCode, role: "user" }, { projection: { _id: 1 } });
     if (!user) {
       telegramMessageFlows.delete(chatId);
-      return reply("Foydalanuvchi topilmadi. Qidiruvni qayta boshlang.");
+      return reply("⚠️ Foydalanuvchi topilmadi. Qidiruvni qayta boshlang.");
     }
     try {
       await messages.insertOne({
@@ -2177,10 +2407,10 @@ async function handleTelegramUpdate(update) {
       });
     } catch (error) {
       console.warn("Telegram orqali xabar saqlanmadi:", error.message);
-      return reply("Xabarni saqlab bo'lmadi. Qayta urinib ko'ring.");
+      return reply("⚠️ Xabarni saqlab bo'lmadi. Qayta urinib ko'ring.");
     }
     telegramMessageFlows.delete(chatId);
-    return reply(`${userCode} foydalanuvchisiga xabar yuborildi.`);
+    return reply(`✔️ <b>Xabar yuborildi</b>\n\n👤 <code>${userCode}</code> uni saytdagi «Xabarlar» bo'limida ko'radi.`);
   }
   if (["promos", "promokodlar"].includes(command) || text === TELEGRAM_PROMOS_BUTTON) {
     telegramMessageFlows.delete(chatId);
@@ -2197,16 +2427,25 @@ async function handleTelegramUpdate(update) {
     telegramSearches.delete(chatId);
     telegramSearches.delete(String(message.chat.id));
     telegramPromoFlows.add(String(message.chat.id));
-    return reply("Yangi promokod ma'lumotlarini bitta qatorda yuboring:\nKOD percent|fixed MIQDOR SANA|- JAMI|- USER|- MIN|-\nMisol: BAHOR10 percent 10 2027-03-31 100 1 200000\nCheksiz limit yoki minimal xarid bo'lmasa - yozing. XARID10 faqat birinchi xaridga.");
+    return reply(
+      "➕ <b>Yangi promokod</b>\n\nBitta qatorda, bo'sh joy bilan ajratib yuboring:\n" +
+      "<code>KOD TUR MIQDOR SANA JAMI USER MIN</code>\n\n" +
+      "• <b>TUR</b>: <code>percent</code> (foiz) yoki <code>fixed</code> (so'm)\n" +
+      "• <b>SANA</b>: tugash sanasi <code>2027-03-31</code>\n" +
+      "• <b>JAMI</b>: umumiy foydalanish soni\n" +
+      "• <b>USER</b>: bir kishiga necha marta\n" +
+      "• <b>MIN</b>: minimal xarid summasi\n" +
+      "<i>Cheklov kerak bo'lmasa, o'rniga <code>-</code> yozing.</i>\n\n" +
+      "Misol (bosib nusxalang):\n<code>BAHOR10 percent 10 2027-03-31 100 1 200000</code>\n\n<i>Bekor qilish: /cancel</i>");
   }
   if (command === "editpromo") {
     telegramSearches.delete(String(message.chat.id));
     telegramPromoFlows.delete(String(message.chat.id));
     const parts = (inlineQuery || "").split(/\s+/);
-    if (![5, 7].includes(parts.length)) return reply("Foydalanish: /editpromo KOD percent|fixed MIQDOR SANA|- JAMI|- USER|- MIN|-");
+    if (![5, 7].includes(parts.length)) return reply("✏️ <b>Promokodni tahrirlash</b>\n\n<code>/editpromo KOD TUR MIQDOR SANA JAMI USER MIN</code>\n\nMisol:\n<code>/editpromo BAHOR10 percent 15 2027-04-30 200 1 -</code>");
     const [code, type, rawValue, rawExpiry, rawLimit, rawUserLimit = "-", rawMinOrder = "-"] = parts;
     const current = await promos.findOne({ code: code.toUpperCase() });
-    if (!current) return reply("Promokod topilmadi.");
+    if (!current) return reply("⚠️ Promokod topilmadi.");
     const expiresAt = telegramPromoExpiry(rawExpiry);
     let updated;
     try {
@@ -2215,35 +2454,35 @@ async function handleTelegramUpdate(update) {
         perUserLimit: rawUserLimit === "-" ? null : rawUserLimit,
         minOrderAmount: rawMinOrder === "-" ? 0 : rawMinOrder
       });
-    } catch (e) { return reply(e.message); }
+    } catch (e) { return reply(`⚠️ ${tgEsc(e.message)}`); }
     if (updated.maxUses !== null && updated.maxUses < (current.usedCount || 0))
-      return reply("Foydalanish limiti ishlatilgan kodlar sonidan kam bo'lmasligi kerak.");
+      return reply("⚠️ Umumiy limit allaqachon ishlatilganlar sonidan kam bo'lmasligi kerak.");
     if (updated.perUserLimit !== null && code.toUpperCase() !== "XARID10" &&
         updated.perUserLimit < await highestPromoUserUses(code.toUpperCase()))
-      return reply("Har bir user limiti oldin ishlatilgan miqdordan kam bo'lmasligi kerak.");
+      return reply("⚠️ Bir kishiga limit oldin ishlatilgan miqdordan kam bo'lmasligi kerak.");
     await promos.updateOne({ code: current.code }, { $set: {
       type: updated.type, value: updated.value, expiresAt: updated.expiresAt,
       maxUses: updated.maxUses, perUserLimit: updated.perUserLimit,
       minOrderAmount: updated.minOrderAmount, firstOrderOnly: updated.firstOrderOnly
     } });
-    return reply(`${code.toUpperCase()} yangilandi. ${telegramPromoDetails({ ...current, ...updated })}`);
+    return reply(`✔️ <b>Promokod yangilandi</b>\n\n${telegramPromoDetails({ ...current, ...updated })}`);
   }
   if (command === "promo") {
     telegramSearches.delete(String(message.chat.id));
     telegramPromoFlows.delete(String(message.chat.id));
     const [code, action] = (inlineQuery || "").toUpperCase().split(/\s+/);
     if (!/^[A-Z0-9_-]{3,24}$/.test(code || "") || !["ON", "OFF", "DELETE"].includes(action))
-      return reply("Foydalanish: /promo KOD on|off|delete");
+      return reply("Foydalanish: <code>/promo KOD on</code>, <code>off</code> yoki <code>delete</code>");
     if (action === "DELETE") {
       const result = await promos.deleteOne({ code });
-      return reply(result.deletedCount ? `${code} o'chirildi.` : "Promokod topilmadi.");
+      return reply(result.deletedCount ? `🗑 <code>${code}</code> o'chirildi.` : "⚠️ Promokod topilmadi.");
     }
     const result = await promos.updateOne({ code }, { $set: { active: action === "ON" } });
-    return reply(result.matchedCount ? `${code}: ${action === "ON" ? "faol" : "o'chirilgan"}.` : "Promokod topilmadi.");
+    return reply(result.matchedCount ? `${action === "ON" ? "✔️" : "🚫"} <code>${code}</code> ${action === "ON" ? "yoqildi" : "to'xtatildi"}.` : "⚠️ Promokod topilmadi.");
   }
   if (telegramPromoFlows.has(chatId)) {
     const parts = text.split(/\s+/);
-    if (![5, 7].includes(parts.length)) return reply("Format noto'g'ri. 7 ta maydonni bitta qatorda qayta yuboring yoki /cancel bosing.\nMisol: BAHOR10 percent 10 2027-03-31 100 1 200000");
+    if (![5, 7].includes(parts.length)) return reply("⚠️ <b>Format noto'g'ri</b>\n\n7 ta maydonni bitta qatorda yuboring:\n<code>BAHOR10 percent 10 2027-03-31 100 1 200000</code>\n\n<i>Bekor qilish: /cancel</i>");
     const [code, type, rawValue, rawExpiry, rawLimit, rawUserLimit = "-", rawMinOrder = "-"] = parts;
     const expiresAt = telegramPromoExpiry(rawExpiry);
     let promo;
@@ -2253,30 +2492,30 @@ async function handleTelegramUpdate(update) {
         perUserLimit: rawUserLimit === "-" ? null : rawUserLimit,
         minOrderAmount: rawMinOrder === "-" ? 0 : rawMinOrder
       });
-    } catch (e) { return reply(e.message); }
+    } catch (e) { return reply(`⚠️ ${tgEsc(e.message)}`); }
     if (await promos.findOne({ code: promo.code }, { projection: { _id: 1 } }))
-      return reply("Bu promokod avvaldan mavjud. Boshqa kod tanlang.");
+      return reply("⚠️ Bu promokod avvaldan mavjud. Boshqa nom tanlang.");
     await promos.insertOne({ ...promo, active: true, usedCount: 0, created: new Date() });
     telegramPromoFlows.delete(chatId);
-    return reply(`${promo.code} promokodi qo'shildi. ${telegramPromoDetails({ ...promo, active: true, usedCount: 0 })}`);
+    return reply(`✔️ <b>Promokod qo'shildi</b>\n\n${telegramPromoDetails({ ...promo, active: true, usedCount: 0 })}`);
   }
   if (["user", "search", "qidir"].includes(command)) {
     telegramSearches.set(String(message.chat.id), "user");
-    if (!inlineQuery) return reply("Foydalanuvchi telefon raqami yoki 7 belgili ID sini yuboring.");
+    if (!inlineQuery) return reply("👤 <b>Foydalanuvchini qidirish</b>\n\nTelefon raqami yoki 7 belgili ID ni yuboring.\nMasalan: <code>+998901234567</code> yoki <code>AB12CD3</code>\n\n<i>Bekor qilish: /cancel</i>");
   } else if (command === "buyurtma") {
     telegramSearches.set(String(message.chat.id), "order");
-    if (!inlineQuery) return reply("Buyurtma raqamini yuboring. Masalan: XR1234567");
+    if (!inlineQuery) return reply("📦 <b>Buyurtmani qidirish</b>\n\nBuyurtma raqamini yuboring.\nMasalan: <code>XR1234567</code>\n\n<i>Bekor qilish: /cancel</i>");
   } else if (text === TELEGRAM_USER_BUTTON) {
     telegramSearches.set(String(message.chat.id), "user");
-    return reply("Foydalanuvchi telefon raqami yoki 7 belgili ID sini yuboring.");
+    return reply("👤 <b>Foydalanuvchini qidirish</b>\n\nTelefon raqami yoki 7 belgili ID ni yuboring.\nMasalan: <code>+998901234567</code> yoki <code>AB12CD3</code>\n\n<i>Bekor qilish: /cancel</i>");
   } else if (text === TELEGRAM_ORDER_BUTTON) {
     telegramSearches.set(String(message.chat.id), "order");
-    return reply("Buyurtma raqamini yuboring. Masalan: XR1234567");
+    return reply("📦 <b>Buyurtmani qidirish</b>\n\nBuyurtma raqamini yuboring.\nMasalan: <code>XR1234567</code>\n\n<i>Bekor qilish: /cancel</i>");
   }
   const searchType = command ? (["user", "search", "qidir"].includes(command) ? "user" : command === "buyurtma" ? "order" : null)
     : telegramSearches.get(String(message.chat.id));
   if (!searchType) {
-    await reply("Qidiruv turini tanlash uchun tugmalardan foydalaning.");
+    await reply("Kerakli amalni pastdagi menyudan tanlang yoki /help ni bosing.");
     return;
   }
   const query = inlineQuery || text;
@@ -2284,16 +2523,16 @@ async function handleTelegramUpdate(update) {
   if (searchType === "user") {
     const phone = normPhone(query), code = query.toUpperCase();
     if (!phone && !USER_CODE_PATTERN.test(code)) {
-      await reply("Telefon raqami yoki 7 belgili ID noto'g'ri. Qidiruv tugmasini qayta bosing.");
+      await reply("⚠️ Telefon raqami yoki ID noto'g'ri. <b>Foydalanuvchini qidirish</b> tugmasini qayta bosing.");
       return;
     }
     const result = await findTelegramUser(query);
-    await telegramSend(message.chat.id, result ? result.text : "Foydalanuvchi topilmadi.",
+    await telegramSend(message.chat.id, result ? result.text : "⚠️ <b>Foydalanuvchi topilmadi</b>\n\nRaqam yoki ID ni tekshirib, qayta qidiring.",
       result ? result.replyMarkup : null);
     return;
   }
   const result = await findTelegramOrder(query);
-  await telegramSend(message.chat.id, result ? result.text : "Buyurtma topilmadi. Raqam XR1234567 ko'rinishida bo'lishi kerak.",
+  await telegramSend(message.chat.id, result ? result.text : "⚠️ <b>Buyurtma topilmadi</b>\n\nRaqam <code>XR1234567</code> ko'rinishida bo'lishi kerak.",
     result ? result.replyMarkup : null);
 }
 
@@ -2356,7 +2595,7 @@ async function startAdminLogin(user) {
   try {
     await tgCall("sendMessage", {
       chat_id: TG_ADMIN_ID,
-      text: `Admin panelga kirish kodi: ${code}\n\nKod 5 daqiqa amal qiladi. Uni hech kimga bermang. Agar siz kirmayotgan bo'lsangiz, parolingiz boshqalarga ma'lum: uni darhol almashtiring.`
+      text: `🔒 <b>Admin panelga kirish kodi</b>\n\n<code>${code}</code>\n\n⏰ 5 daqiqa amal qiladi. Kodni hech kimga bermang.\n⚠️ <i>Agar hozir siz kirmayotgan bo'lsangiz, parolingiz boshqalarga ma'lum — uni darhol almashtiring.</i>`
     });
   } catch (error) {
     adminLoginChallenges.delete(challengeId);
@@ -3013,7 +3252,8 @@ app.post("/api/orders", orderLimiter, auth(), ah(async (req, res) => {
     throw e;
   }
   sendOrderToTelegram(order).catch(e => console.warn("Telegram (qayta uriniladi):", e.message));
-  notifyCustomerSoon(order.userId, `🛒 Buyurtmangiz qabul qilindi: ${order._id}\nJami: ${fmtSum(order.total)}\n\nHolati o'zgarsa, shu yerga yozamiz.`);
+  notifyCustomerSoon(order.userId,
+    `✔️ <b>Buyurtmangiz qabul qilindi!</b>\n\n🆔 <code>${order._id}</code>\n💸 Jami: <b>${fmtSum(order.total)}</b>\n\n🔔 <i>Holati o'zgarsa, shu yerga darhol yozamiz.</i>`);
   res.json(orderOut(order));
 }));
 
@@ -3091,7 +3331,7 @@ admin.get("/stats", ah(async (req, res) => {
 }));
 
 admin.post("/telegram-test", ah(async (req, res) => {
-  try { await tgCall("sendMessage", { chat_id: TG_CHAT, text: "Xaridor: Telegram ulanishi ishlayapti." }); res.json({ ok: true }); }
+  try { await tgCall("sendMessage", { chat_id: TG_CHAT, text: "✔️ <b>Xaridor</b>: Telegram ulanishi ishlayapti." }); res.json({ ok: true }); }
   catch (e) { res.status(400).json({ error: e.message }); }
 }));
 
