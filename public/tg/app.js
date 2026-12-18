@@ -6,7 +6,10 @@ const tg = window.Telegram?.WebApp;
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const fmt = n => `${Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ")} so'm`;
+const fmtNum = n => Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, " ");
+const fmt = n => `${fmtNum(n)} so'm`;
+// Kartadagi narx: raqam katta, «so'm» kichik; raqam uzun bo'lsa shrift kichrayadi (2 ustunli tor kartaga sig'ishi uchun)
+const priceHtml = n => { const num = fmtNum(n); return `<span class="price${num.length > 9 ? " p-sm" : num.length > 7 ? " p-md" : ""}">${num}<small> so'm</small></span>`; };
 const MONTHS = ["yanvar", "fevral", "mart", "aprel", "may", "iyun", "iyul", "avgust", "sentabr", "oktabr", "noyabr", "dekabr"];
 function fmtDate(value, withTime) {
   const d = new Date(value);
@@ -192,7 +195,7 @@ function productCard(p) {
     ${thumb(p)}
     <div class="name">${esc(p.name)}</div>
     <div class="bottom">
-      <div>${p.old > p.price ? `<div class="old">${fmt(p.old)}</div>` : ""}<div class="price">${fmt(p.price)}</div></div>
+      <div>${p.old > p.price ? `<div class="old">${fmt(p.old)}</div>` : ""}${priceHtml(p.price)}</div>
       <button class="add tap ${inCart ? "in-cart" : ""}" data-add="${p.id}" aria-label="Savatga qo'shish" ${p.stock <= 0 ? "disabled" : ""}>
         ${ic(inCart ? "check" : "plus", 18)}
       </button>
@@ -366,10 +369,10 @@ function renderProduct(page, p) {
     const dock = pageDock(p.stock <= 0
       ? `<button class="btn ghost block" disabled>Hozircha tugagan</button>`
       : inCart
-        ? `<button class="btn ghost" id="more1">${ic("plus", 18)}</button><button class="btn success" id="toCart">${ic("bag", 20)}Savatda · ${inCart} dona</button>`
+        ? `<button class="btn ghost" id="more1">${ic("plus", 18)}</button><button class="btn success" id="toCart">${ic("bag", 20)}<span>Savatda · ${inCart} dona</span></button>`
         : `<div class="stepper"><button id="dec" aria-label="Kamaytirish">${ic("minus", 18)}</button><b id="qty">${quantity}</b>
            <button id="inc" aria-label="Ko'paytirish">${ic("plus", 18)}</button></div>
-           <button class="btn primary" id="addBtn">Savatga · ${fmt(p.price * quantity)}</button>`);
+           <button class="btn primary stack" id="addBtn"><span>Savatga qo'shish</span><small>${fmt(p.price * quantity)}</small></button>`);
     if (inCart) {
       $("#toCart", dock).onclick = () => switchTab("cart");
       $("#more1", dock).onclick = () => { addToCart(p.id, 1); renderDock(); };
@@ -378,7 +381,7 @@ function renderProduct(page, p) {
     if (p.stock <= 0) return;
     const update = () => {
       $("#qty", dock).textContent = quantity;
-      $("#addBtn", dock).textContent = `Savatga · ${fmt(p.price * quantity)}`;
+      $("#addBtn small", dock).textContent = fmt(p.price * quantity);
       haptic("select");
     };
     $("#dec", dock).onclick = () => { if (quantity > 1) { quantity--; update(); } };
@@ -566,7 +569,7 @@ function renderCheckout(page) {
   };
   $("#locate", page).onclick = () => locateMe(page);
   initMap(page);
-  const dock = pageDock(`<button class="btn primary" id="placeOrder">Buyurtma berish · ${fmt(totals.total)}</button>`);
+  const dock = pageDock(`<button class="btn primary stack" id="placeOrder"><span>Buyurtma berish</span><small>${fmt(totals.total)}</small></button>`);
   $("#placeOrder", dock).onclick = () => placeOrder(page, dock);
 }
 
@@ -705,7 +708,7 @@ async function placeOrder(page, dock) {
   if (addr.length < 3) return toast("Manzilni yozing", "warning");
   const button = $("#placeOrder", dock);
   button.disabled = true;
-  button.textContent = "Yuborilmoqda...";
+  button.querySelector("span").textContent = "Yuborilmoqda...";
   try {
     const order = await api("/orders", {
       method: "POST",
@@ -724,7 +727,7 @@ async function placeOrder(page, dock) {
     loadProducts();
   } catch (error) {
     button.disabled = false;
-    button.textContent = "Qayta urinish";
+    button.querySelector("span").textContent = "Qayta urinish";
     toast(error.message, "error");
     if (error.status === 401) { state.linked = false; state.token = null; }
   }
