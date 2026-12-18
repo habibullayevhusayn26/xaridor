@@ -91,48 +91,45 @@ function telegramProductUrl(productId) {
 }
 
 // ---- Telegram ----
-const TELEGRAM_PREMIUM_EMOJIS = new Map([
-  ["🛒", ["5420224594130809310", "5417940324364366192"]],
-  ["🛍", "5420374226496432864"],
-  ["🏷", "5420317030416952398"],
-  ["💳", "5418002854793229810"],
-  ["🚚", "5418263056796920941"],
-  ["⚡️", ["5420406524650501632", "5420458012718444937"]],
-  ["🎁", "5420624262312536041"],
-  ["😍", "5420265525169137874"],
-  ["⭐️", "5418078012425942975"],
-  ["💸", "5420181494133990618"],
-  ["🔎", "5420577219535743156"],
-  ["🫂", "5420635257428811719"],
-  ["🏬", "5420334210286136797"],
-  ["🔔", "5420387394866161917"],
-  ["💬", "5420087387105567392"],
-  ["⏰", "5420376223656223064"],
-  ["📍", "5420103274189596942"],
-  ["🔓", "5420166435978653196"],
-  ["✔️", "5420592750137485489"],
-  ["👛", "5420450827238156828"],
-  ["🪙", "5420150643383903657"],
-  ["⬅️", "5420439548654037152"],
-  ["🖥", "5420425461161304824"],
-  ["⚽️", "5420198446369910448"]
+// Bot emojilari sayt ikonlari uslubida (anor fon, za'faron chiziq): assets/bot-emoji/<nom>.png.
+// Server ulardan botning o'z custom emoji to'plamini yaratadi; ID lar kelguncha oddiy emoji ko'rinadi.
+const TELEGRAM_EMOJI_ICONS = new Map([
+  ["🛒", "cart"],
+  ["🛍", "bag"],
+  ["🏷", "tag"],
+  ["💳", "card"],
+  ["🚚", "truck"],
+  ["⚡️", "zap"],
+  ["🎁", "gift"],
+  ["😍", "sparkles"],
+  ["⭐️", "star"],
+  ["💸", "banknote"],
+  ["🔎", "search"],
+  ["🫂", "users"],
+  ["🏬", "home"],
+  ["🔔", "bell"],
+  ["💬", "chat"],
+  ["⏰", "clock"],
+  ["📍", "pin"],
+  ["🔓", "unlock"],
+  ["✔️", "check"],
+  ["👛", "wallet"],
+  ["🪙", "coins"],
+  ["⬅️", "back"],
+  ["🖥", "laptop"],
+  ["⚽️", "ball"]
 ]);
-const TELEGRAM_EMOJI_USES = new Map();
+const telegramEmojiIds = new Map();
 // Tugma ranglari sayt palitrasiga mos: Telegramda faqat ko'k (primary), yashil (success) va qizil (danger) bor.
 // Saytda ko'k yo'q: asosiy amal anor qizili (.btn.sun) — Telegramning qizili unga eng yaqin; tasdiq — yashil;
 // qolgan tugmalar saytdagi oq .btn kabi rangsiz qoladi.
 const TG_BRAND_STYLE = "danger";
 function telegramButton(text, emoji, properties = {}) {
-  const emojiIds = TELEGRAM_PREMIUM_EMOJIS.get(emoji);
-  if (!emojiIds) throw new Error(`Telegram premium emoji topilmadi: ${emoji}`);
-  const options = Array.isArray(emojiIds) ? emojiIds : [emojiIds];
-  const use = TELEGRAM_EMOJI_USES.get(emoji) || 0;
-  TELEGRAM_EMOJI_USES.set(emoji, use + 1);
-  return {
-    text,
-    ...properties,
-    icon_custom_emoji_id: options[use % options.length]
-  };
+  if (!TELEGRAM_EMOJI_ICONS.has(emoji)) throw new Error(`Bot emojisi topilmadi: ${emoji}`);
+  const button = { text, ...properties };
+  // Getter: doimiy klaviaturalar ham emoji to'plami yuklangach yangi ID ni oladi; ID bo'lmasa maydon yuborilmaydi
+  Object.defineProperty(button, "icon_custom_emoji_id", { enumerable: true, get: () => telegramEmojiIds.get(emoji) });
+  return button;
 }
 function telegramButtonRows(buttons, rowSize = 5) {
   const rows = [];
@@ -141,7 +138,7 @@ function telegramButtonRows(buttons, rowSize = 5) {
   return rows;
 }
 const TELEGRAM_EMOJI_PATTERN = new RegExp(
-  `(?:${[...TELEGRAM_PREMIUM_EMOJIS.keys()].sort((a, b) => b.length - a.length).join("|")}|` +
+  `(?:${[...TELEGRAM_EMOJI_ICONS.keys()].sort((a, b) => b.length - a.length).join("|")}|` +
   "(?:\\p{Regional_Indicator}{2}|\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?(?:\\p{Emoji_Modifier})?(?:\\u200D\\p{Extended_Pictographic}(?:\\uFE0F|\\uFE0E)?(?:\\p{Emoji_Modifier})?)*|\\d\\uFE0F?\\u20E3))",
   "gu"
 );
@@ -158,15 +155,9 @@ function telegramMessageText(value) {
     text += preceding;
     offset += preceding.length;
     const emoji = match[0];
-    const emojiIds = TELEGRAM_PREMIUM_EMOJIS.get(emoji);
-    if (emojiIds) {
-      const options = Array.isArray(emojiIds) ? emojiIds : [emojiIds];
-      const use = TELEGRAM_EMOJI_USES.get(emoji) || 0;
-      entities.push({
-        type: "custom_emoji", offset, length: emoji.length,
-        custom_emoji_id: options[use % options.length]
-      });
-      TELEGRAM_EMOJI_USES.set(emoji, use + 1);
+    if (TELEGRAM_EMOJI_ICONS.has(emoji)) {
+      const customEmojiId = telegramEmojiIds.get(emoji);
+      if (customEmojiId) entities.push({ type: "custom_emoji", offset, length: emoji.length, custom_emoji_id: customEmojiId });
       text += emoji;
       offset += emoji.length;
     }
@@ -3553,6 +3544,40 @@ async function syncTelegramProfile() {
   }
 }
 
+// Bot emojilari uchun o'z custom emoji to'plami. Nomi rasmlar hashidan olinadi: dizayn o'zgarsa yangi to'plam
+// yaratiladi, eskisi o'chiriladi. To'plam egasi TG_ADMIN_ID (admin botga /start yozgan bo'lishi kerak).
+async function syncTelegramEmoji() {
+  if (!telegramBotUsername) throw new Error("bot nomi hali aniqlanmagan");
+  const entries = [...TELEGRAM_EMOJI_ICONS];
+  const images = await Promise.all(entries.map(([, name]) =>
+    fs.promises.readFile(path.join(__dirname, "assets", "bot-emoji", `${name}.png`))));
+  const hash = crypto.createHash("sha256");
+  entries.forEach(([emoji], index) => hash.update(emoji).update(images[index]));
+  const setName = `xaridor_${hash.digest("hex").slice(0, 10)}_by_${telegramBotUsername}`;
+  const apply = ids => entries.forEach(([emoji], index) => ids[index] && telegramEmojiIds.set(emoji, ids[index]));
+
+  const saved = await counters.findOne({ _id: "telegram-emoji" });
+  if (saved?.setName === setName && saved.ids?.length === entries.length) return apply(saved.ids);
+
+  let set = await tgCall("getStickerSet", { name: setName }).then(r => r.result).catch(() => null);
+  if (!set) {
+    const files = {};
+    images.forEach((data, index) => { files[`e${index}`] = { data, type: "image/png", name: `e${index}.png` }; });
+    await tgUpload("createNewStickerSet", {
+      user_id: TG_ADMIN_ID, name: setName, title: "Xaridor", sticker_type: "custom_emoji",
+      stickers: entries.map(([emoji], index) => ({ sticker: `attach://e${index}`, format: "static", emoji_list: [emoji] }))
+    }, files);
+    set = (await tgCall("getStickerSet", { name: setName })).result;
+  }
+  const ids = set.stickers.map(sticker => sticker.custom_emoji_id);
+  if (ids.length !== entries.length) throw new Error(`To'plamda ${ids.length} ta emoji bor, ${entries.length} ta kerak edi`);
+  apply(ids);
+  await counters.updateOne({ _id: "telegram-emoji" }, { $set: { setName, ids, updated: new Date() } }, { upsert: true });
+  if (saved?.setName && saved.setName !== setName)
+    await tgCall("deleteStickerSet", { name: saved.setName }).catch(() => {});
+  console.log(`Bot emojilari yuklandi: t.me/addemoji/${setName}`);
+}
+
 // Render yangi versiyani chiqarganda yoki saytni uxlatganda SIGTERM yuboradi: boshlangan ishlar tugatiladi
 async function shutdown(server, client) {
   if (stopping) return;
@@ -3662,6 +3687,7 @@ async function main() {
   setInterval(flushSellerApplications, 60 * 1000).unref();
   telegramReady.then(() => {
     syncTelegramProfile().catch(e => console.warn("Bot profili tekshirilmadi:", e.message));
+    syncTelegramEmoji().catch(e => console.warn("[!] Bot emojilari yuklanmadi, oddiy emojilar ishlatiladi:", e.message));
     pollTelegram();
   });
 
