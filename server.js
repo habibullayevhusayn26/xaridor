@@ -118,6 +118,10 @@ const TELEGRAM_PREMIUM_EMOJIS = new Map([
   ["⚽️", "5420198446369910448"]
 ]);
 const TELEGRAM_EMOJI_USES = new Map();
+// Tugma ranglari sayt palitrasiga mos: Telegramda faqat ko'k (primary), yashil (success) va qizil (danger) bor.
+// Saytda ko'k yo'q: asosiy amal anor qizili (.btn.sun) — Telegramning qizili unga eng yaqin; tasdiq — yashil;
+// qolgan tugmalar saytdagi oq .btn kabi rangsiz qoladi.
+const TG_BRAND_STYLE = "danger";
 function telegramButton(text, emoji, properties = {}) {
   const emojiIds = TELEGRAM_PREMIUM_EMOJIS.get(emoji);
   if (!emojiIds) throw new Error(`Telegram premium emoji topilmadi: ${emoji}`);
@@ -827,12 +831,12 @@ const telegramSellerKeyboard = {
 const telegramCustomerKeyboard = {
   keyboard: [
     [
-      telegramButton(TELEGRAM_CUSTOMER_PRODUCTS_BUTTON, "🛒", { style: "success" }),
-      telegramButton(TELEGRAM_CUSTOMER_SEARCH_BUTTON, "🔎", { style: "primary" })
+      telegramButton(TELEGRAM_CUSTOMER_PRODUCTS_BUTTON, "🛒", { style: TG_BRAND_STYLE }),
+      telegramButton(TELEGRAM_CUSTOMER_SEARCH_BUTTON, "🔎")
     ],
     [
-      telegramButton(TELEGRAM_CUSTOMER_ORDERS_BUTTON, "🚚", { style: "primary" }),
-      telegramButton(TELEGRAM_CUSTOMER_HELP_BUTTON, "💬", { style: "primary" })
+      telegramButton(TELEGRAM_CUSTOMER_ORDERS_BUTTON, "🚚"),
+      telegramButton(TELEGRAM_CUSTOMER_HELP_BUTTON, "💬")
     ]
   ],
   resize_keyboard: true,
@@ -875,18 +879,18 @@ async function showTelegramCustomerCategories(chatId, messageId = null) {
   const available = new Set(await products.distinct("cat", { active: true }));
   const categories = CATEGORIES.filter(category => available.has(category.id));
   const keyboard = categories.length ? [[telegramButton("Barcha mahsulotlar", "🛒", {
-    callback_data: "shop:category:all:0", style: "success"
+    callback_data: "shop:category:all:0", style: TG_BRAND_STYLE
   })]] : [];
   for (let index = 0; index < categories.length; index += 2) {
     keyboard.push(categories.slice(index, index + 2).map(category =>
       telegramButton(category.name, telegramShopEmoji(category.id), {
-        callback_data: `shop:category:${category.id}:0`, style: "primary"
+        callback_data: `shop:category:${category.id}:0`
       })
     ));
   }
   if (SITE_BASE_URL) {
     keyboard.push([telegramButton("Saytda xarid qilish", "⚡️", {
-      url: SITE_BASE_URL, style: "success"
+      url: SITE_BASE_URL, style: TG_BRAND_STYLE
     })]);
   }
   const replyMarkup = keyboard.length || messageId ? { inline_keyboard: keyboard } : telegramCustomerKeyboard;
@@ -924,19 +928,19 @@ async function showTelegramCustomerProducts(chatId, categoryId, page = 0, messag
   if (currentPage > 0 || currentPage + 1 < pageCount) {
     keyboard.push([
       ...(currentPage > 0 ? [telegramButton("Oldingi", "⬅️", {
-        callback_data: `shop:category:${categoryId}:${currentPage - 1}`, style: "primary"
+        callback_data: `shop:category:${categoryId}:${currentPage - 1}`
       })] : []),
       ...(currentPage + 1 < pageCount ? [telegramButton("Keyingi", "🚚", {
-        callback_data: `shop:category:${categoryId}:${currentPage + 1}`, style: "primary"
+        callback_data: `shop:category:${categoryId}:${currentPage + 1}`
       })] : [])
     ]);
   }
   keyboard.push([telegramButton("Bo'limlarni tanlash", "⬅️", {
-    callback_data: "shop:categories", style: "primary"
+    callback_data: "shop:categories"
   })]);
   if (SITE_BASE_URL) {
     keyboard.push([telegramButton("Saytda xarid qilish", "⚡️", {
-      url: SITE_BASE_URL, style: "success"
+      url: SITE_BASE_URL, style: TG_BRAND_STYLE
     })]);
   }
   const replyMarkup = { inline_keyboard: keyboard };
@@ -954,7 +958,7 @@ async function showTelegramCustomerProduct(chatId, productId, messageId = null, 
       chat_id: chatId,
       text: "Bu mahsulot endi mavjud emas.",
       reply_markup: { inline_keyboard: [[telegramButton("Bo'limlarni tanlash", "⬅️", {
-        callback_data: "shop:categories", style: "primary"
+        callback_data: "shop:categories"
       })]] }
     };
     if (messageId) await tgCall("editMessageText", { ...payload, message_id: messageId });
@@ -970,11 +974,11 @@ async function showTelegramCustomerProduct(chatId, productId, messageId = null, 
   if (product.stock > 0 && SITE_BASE_URL) {
     const purchaseUrl = telegramProductUrl(product._id);
     keyboard.push([telegramButton("Saytda xarid qilish", "🛒", {
-      url: purchaseUrl, style: "success"
+      url: purchaseUrl, style: TG_BRAND_STYLE
     })]);
   }
   keyboard.push([telegramButton("Bo'limga qaytish", "⬅️", {
-    callback_data: `shop:category:${backCategory || product.cat}:${backPage}`, style: "primary"
+    callback_data: `shop:category:${backCategory || product.cat}:${backPage}`
   })]);
   const payload = { chat_id: chatId, text, reply_markup: { inline_keyboard: keyboard } };
   if (messageId) await tgCall("editMessageText", { ...payload, message_id: messageId });
@@ -1028,7 +1032,7 @@ async function handleTelegramCustomerCallback(callback) {
       message_id: callback.message.message_id,
       text: "🫂 Xaridor botiga xush kelibsiz! Mahsulotlarni ko'ring yoki qidiruvdan foydalaning.",
       reply_markup: { inline_keyboard: [[telegramButton("Mahsulotlarni ko'rish", "🛒", {
-        callback_data: "shop:categories", style: "success"
+        callback_data: "shop:categories", style: TG_BRAND_STYLE
       })]] }
     });
   }
@@ -1037,7 +1041,7 @@ async function handleTelegramCustomerCallback(callback) {
 const PHONE_VERIFY_TTL_MS = 10 * 60 * 1000;
 const maskPhone = phone => `${phone.slice(0, 6)} *** ** ${phone.slice(-2)}`;
 const telegramSiteButton = () => SITE_BASE_URL
-  ? { inline_keyboard: [[telegramButton("Saytga qaytish", "🛒", { url: SITE_BASE_URL, style: "success" })]] }
+  ? { inline_keyboard: [[telegramButton("Saytga qaytish", "🛒", { url: SITE_BASE_URL, style: TG_BRAND_STYLE })]] }
   : null;
 
 // Saytdagi havola bilan kelgan chatni akkauntga bog'laydi; raqam faqat kontakt ulashilgach tasdiqlanadi
@@ -1145,7 +1149,7 @@ async function handleTelegramCustomerMessage(message, command, text) {
     telegramCustomerSearches.delete(chatId);
     return reply("💬 Yordam kerakmi? Qo'llab-quvvatlash xizmatiga yozing.", {
       inline_keyboard: [[telegramButton("Yordamga yozish", "💬", {
-        url: TELEGRAM_CUSTOMER_SUPPORT_URL, style: "primary"
+        url: TELEGRAM_CUSTOMER_SUPPORT_URL
       })]]
     });
   }
@@ -1747,7 +1751,7 @@ async function askTelegramConfirm(callback, question, confirmData, backData) {
     chat_id: callback.message.chat.id, message_id: callback.message.message_id,
     reply_markup: { inline_keyboard: [
       [telegramButton(question, "⚡️", { callback_data: confirmData, style: "danger" })],
-      [telegramButton("Yo'q, ortga", "⬅️", { callback_data: backData, style: "primary" })]
+      [telegramButton("Yo'q, ortga", "⬅️", { callback_data: backData })]
     ] }
   });
 }
@@ -3471,6 +3475,84 @@ async function connectTelegram() {
   }
 }
 
+// Bot profili sayt bilan bir xil ko'rinsin: nom, tavsif, avatar (logo + atlas naqshi) va buyruqlar menyusi
+const TELEGRAM_AVATAR_PATH = path.join(__dirname, "assets", "bot-avatar.jpg");
+const TELEGRAM_PROFILE = {
+  name: "Xaridor",
+  shortDescription: "Farg'ona bo'ylab 1 kunda yetkaziladigan onlayn bozor. 200 000 so'mdan yuqori buyurtmalar bepul.",
+  description: "🛍 Xaridor — onlayn bozor\n\n" +
+    "Kiyim, texnika, uy va bolalar uchun mahsulotlar. Farg'ona bo'ylab 1 kunda yetkazamiz, " +
+    "200 000 so'mdan yuqori buyurtmalar bepul.\n\n" +
+    "Botda katalogni ko'ring, mahsulot qidiring, buyurtmalaringiz holatini kuzating. " +
+    "Boshlash uchun «Start» ni bosing.",
+  customerCommands: [
+    { command: "start", description: "Bosh menyu" },
+    { command: "products", description: "Mahsulotlar katalogi" },
+    { command: "search", description: "Mahsulot qidirish" },
+    { command: "orders", description: "Buyurtmalarim" },
+    { command: "support", description: "Yordam" }
+  ],
+  adminCommands: [
+    { command: "help", description: "Barcha buyruqlar" },
+    { command: "user", description: "Foydalanuvchini qidirish" },
+    { command: "buyurtma", description: "Buyurtmani qidirish" },
+    { command: "promos", description: "Promokodlar" },
+    { command: "addpromo", description: "Promokod qo'shish" },
+    { command: "report", description: "Savdo hisoboti: today|week|month" },
+    { command: "broadcast", description: "Ommaviy xabar" },
+    { command: "messagestats", description: "Xabar statistikasi" },
+    { command: "cancel", description: "Joriy amalni bekor qilish" }
+  ]
+};
+async function tgUpload(method, fields, files) {
+  const form = new FormData();
+  for (const [key, value] of Object.entries(fields))
+    form.append(key, typeof value === "string" ? value : JSON.stringify(value));
+  for (const [key, file] of Object.entries(files))
+    form.append(key, new Blob([file.data], { type: file.type }), file.name);
+  const r = await fetch(`https://api.telegram.org/bot${TG_TOKEN}/${method}`, {
+    method: "POST", body: form, signal: AbortSignal.timeout(30000)
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!r.ok || !d.ok) throw new Error(d.description || "HTTP " + r.status);
+  return d;
+}
+// setMyName va avatar qat'iy limitli: faqat sozlama yoki rasm o'zgargandagina Telegramga yuboriladi
+async function syncTelegramProfile() {
+  const avatar = await fs.promises.readFile(TELEGRAM_AVATAR_PATH).catch(() => null);
+  const avatarHash = avatar ? crypto.createHash("sha256").update(avatar).digest("hex") : "";
+  const textHash = crypto.createHash("sha256")
+    .update(JSON.stringify({ ...TELEGRAM_PROFILE, admin: TG_ADMIN_ID })).digest("hex");
+  const saved = await counters.findOne({ _id: "telegram-profile" });
+  const done = {};
+  try {
+    if (saved?.textHash !== textHash) {
+      await tgCall("setMyName", { name: TELEGRAM_PROFILE.name });
+      await tgCall("setMyShortDescription", { short_description: TELEGRAM_PROFILE.shortDescription });
+      await tgCall("setMyDescription", { description: TELEGRAM_PROFILE.description });
+      await tgCall("setMyCommands", { commands: TELEGRAM_PROFILE.customerCommands });
+      await tgCall("setMyCommands", {
+        commands: TELEGRAM_PROFILE.adminCommands,
+        scope: { type: "chat", chat_id: TG_ADMIN_ID }
+      }).catch(e => console.warn("Admin buyruqlari menyusi o'rnatilmadi:", e.message));
+      await tgCall("setChatMenuButton", { menu_button: { type: "commands" } });
+      done.textHash = textHash;
+    }
+    if (avatar && saved?.avatarHash !== avatarHash) {
+      await tgUpload("setMyProfilePhoto",
+        { photo: { type: "static", photo: "attach://avatar" } },
+        { avatar: { data: avatar, type: "image/jpeg", name: "bot-avatar.jpg" } });
+      done.avatarHash = avatarHash;
+    }
+  } catch (e) {
+    console.warn("[!] Bot profilini yangilab bo'lmadi (keyingi ishga tushishda qayta uriniladi):", e.message);
+  }
+  if (Object.keys(done).length) {
+    await counters.updateOne({ _id: "telegram-profile" }, { $set: { ...done, updated: new Date() } }, { upsert: true });
+    console.log("Telegram bot profili sayt dizayniga moslandi.");
+  }
+}
+
 // Render yangi versiyani chiqarganda yoki saytni uxlatganda SIGTERM yuboradi: boshlangan ishlar tugatiladi
 async function shutdown(server, client) {
   if (stopping) return;
@@ -3578,7 +3660,10 @@ async function main() {
   setInterval(flushTelegram, 60 * 1000).unref();
   flushSellerApplications();
   setInterval(flushSellerApplications, 60 * 1000).unref();
-  telegramReady.then(pollTelegram);
+  telegramReady.then(() => {
+    syncTelegramProfile().catch(e => console.warn("Bot profili tekshirilmadi:", e.message));
+    pollTelegram();
+  });
 
   const server = app.listen(PORT, () => console.log(`Xaridor ishlayapti: http://localhost:${PORT}  (admin: /admin.html)`));
   // Render proksisi ulanishlarni qayta ishlatadi; qisqa muddat tasodifiy 502 xatolarini keltirib chiqaradi
