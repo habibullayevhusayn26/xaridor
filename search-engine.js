@@ -187,6 +187,10 @@ function cosineSimilarity(left, right) {
 const MIN_RELATIVE_SAMPLE = 20;
 // Semantik qatlam ishlaganda faqat shu balldan yuqori fuzzy moslik semantik tasdiqsiz natijaga kiradi
 const STRONG_FUZZY_SCORE = 0.4;
+// Semantik natija olinishi uchun eng yaqin mahsulot katalog o'rtachasidan shunchalik ajralib turishi kerak:
+// nisbiy farq (top − o'rtacha) / (1 − o'rtacha) va standart og'ishlarda (z)
+const MIN_SEMANTIC_GAP = 0.12;
+const MIN_SEMANTIC_Z = 2.4;
 
 function comparePopularity(left, right) {
   return (Number(right.product.sold) || 0) - (Number(left.product.sold) || 0) ||
@@ -218,6 +222,11 @@ function hybridRank(products, query, queryVector, {
     const deviation = Math.sqrt(valid.reduce((sum, item) => sum + (item.score - mean) ** 2, 0) / valid.length);
     const top = Math.max(...valid.map(item => item.score));
     cutoff = Math.max(semanticThreshold, mean + Math.max(1.5 * deviation, (top - mean) / 2));
+    // Ma'nosiz so'rovda ("xyzqw") eng yaqin mahsulot ham katalogdan ajralib turmaydi: Gemini'da
+    // farq ~0.03 (z≈2.2), ma'noli so'rovlarda esa ≥0.076 (z≥2.6). Bunday holda semantik natija yo'q.
+    const informative = (top - mean) / (1 - mean || 1) >= MIN_SEMANTIC_GAP &&
+      (deviation > 0 ? (top - mean) / deviation : 0) >= MIN_SEMANTIC_Z;
+    if (!informative) cutoff = Infinity;
   }
   const semantic = scored.filter(item => item.score >= cutoff)
     .sort((left, right) => right.score - left.score || comparePopularity(left, right));
@@ -245,8 +254,19 @@ function hybridRank(products, query, queryVector, {
       entry.rrfScore += 0.0005;
     ranked.set(key, entry);
   });
-  addRanked(fuzzy, "fuzzy");
-  addRanked(semantic, "semantic");
+  if (valid.length >= MIN_RELATIVE_SAMPLE) {
+    // Zaif fuzzy moslik tartibga ta'sir qilmaydi (aks holda "meva" so'zi tufayli mayiz blenderdan oldin chiqadi),
+    // u faqat semantik tasdiqlangan mahsulotda ball sifatida saqlanadi
+    addRanked(fuzzy.filter(item => item.score >= STRONG_FUZZY_SCORE), "fuzzy");
+    addRanked(semantic, "semantic");
+    for (const item of fuzzy) {
+      const entry = ranked.get(String(item.product._id ?? item.product.id));
+      if (entry && !entry.fuzzyScore) entry.fuzzyScore = item.score;
+    }
+  } else {
+    addRanked(fuzzy, "fuzzy");
+    addRanked(semantic, "semantic");
+  }
 
   const result = [...ranked.values()].sort((left, right) =>
     right.rrfScore - left.rrfScore ||

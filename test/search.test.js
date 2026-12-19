@@ -189,3 +189,24 @@ test("Weak fuzzy-only matches are dropped while semantic search works, strong on
     .map(item => item.product._id);
   assert.ok(strong.includes(3));
 });
+
+test("Gibberish query with no product standing out returns no semantic results", () => {
+  // Hamma mahsulot so'rovga deyarli bir xil (~0.6) o'xshash: eng yaqini ham ajralib turmaydi
+  const products = Array.from({ length: 40 }, (_, index) => {
+    const v = [1, 0.6 + (index % 7) * 0.01, 0];
+    return { _id: index + 1, name: `Mahsulot ${index}`, cat: "clothing", tags: [], descr: "",
+      searchEmbedding: { vector: v.map(x => x / Math.hypot(...v)) } };
+  });
+  assert.deepEqual(hybridRank(products, "xyzqw", [1, 0, 0.8], { categories, semanticThreshold: 0.25 }), []);
+});
+
+test("Weak fuzzy overlap does not push a semantically weaker product above the best match", () => {
+  const { products, query } = highBaselineCatalog();
+  // Nomida so'rovdagi so'z bor (zaif fuzzy), lekin semantik jihatdan blenderdan uzoqroq
+  const raisins = { _id: 4, name: "Mayiz meva", cat: "clothing", tags: [], descr: "",
+    searchEmbedding: { vector: products.find(item => item._id === 2).searchEmbedding.vector } };
+  products.push(raisins);
+  const ids = hybridRank(products, "meva aralashtirgich", query, { categories, semanticThreshold: 0.25 })
+    .map(item => item.product._id);
+  assert.equal(ids[0], 1);
+});
