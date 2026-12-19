@@ -150,3 +150,42 @@ test("5,000-product fuzzy ranking stays within the 500 ms interactive budget", (
   assert.equal(result[0]?.product._id, 5009);
   assert.ok(duration < 500, `Search took too long: ${duration.toFixed(1)} ms`);
 });
+
+// Gemini kabi modellarda aloqasiz mahsulot ham yuqori o'xshashlik (~0.5) oladi: chegara nisbiy bo'lishi kerak
+const highBaselineCatalog = () => {
+  const make = (topic, other) => {
+    const v = [1, 0, 0, 0, 0, 0];
+    v[topic] = 0.9;
+    v[5] = other;
+    const norm = Math.hypot(...v);
+    return v.map(x => x / norm);
+  };
+  const products = Array.from({ length: 30 }, (_, index) => ({
+    _id: 100 + index, name: `Futbolka ${index}`, cat: "clothing", tags: [], descr: "",
+    searchEmbedding: { vector: make(2, (index % 5) * 0.1) }
+  }));
+  products.push(
+    { _id: 1, name: "Blender to'plami", cat: "electronics", tags: [], descr: "", searchEmbedding: { vector: make(1, 0) } },
+    { _id: 2, name: "Go'sht maydalagich", cat: "electronics", tags: [], descr: "", searchEmbedding: { vector: make(1, 0.1) } }
+  );
+  return { products, query: make(1, 0) };
+};
+
+test("Relative semantic cutoff drops unrelated products even when every similarity is high", () => {
+  const { products, query } = highBaselineCatalog();
+  assert.ok(cosineSimilarity(query, products[0].searchEmbedding.vector) > 0.5);
+  const results = hybridRank(products, "meva aralashtirgich", query, { categories, semanticThreshold: 0.25 });
+  assert.deepEqual(results.map(item => item.product._id).sort(), [1, 2]);
+  assert.ok(results[0].semanticConfidence > 0.3);
+});
+
+test("Weak fuzzy-only matches are dropped while semantic search works, strong ones stay", () => {
+  const { products, query } = highBaselineCatalog();
+  products.push({ _id: 3, name: "Tez quvvatlagich", cat: "electronics", tags: [], descr: "", searchEmbedding: { vector: [0, 0, 0, 1, 0, 0] } });
+  const ids = hybridRank(products, "aralashtirgich", query, { categories, semanticThreshold: 0.25 })
+    .map(item => item.product._id);
+  assert.ok(!ids.includes(3));
+  const strong = hybridRank(products, "quvvatlagich", query, { categories, semanticThreshold: 0.25 })
+    .map(item => item.product._id);
+  assert.ok(strong.includes(3));
+});

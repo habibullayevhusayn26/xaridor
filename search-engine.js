@@ -183,6 +183,11 @@ function cosineSimilarity(left, right) {
   return dot / Math.sqrt(leftMagnitude * rightMagnitude);
 }
 
+// Nisbiy chegara uchun katalogda kamida shuncha embeddingli mahsulot bo'lishi kerak (statistika ishonchli bo'lsin)
+const MIN_RELATIVE_SAMPLE = 20;
+// Semantik qatlam ishlaganda faqat shu balldan yuqori fuzzy moslik semantik tasdiqsiz natijaga kiradi
+const STRONG_FUZZY_SCORE = 0.4;
+
 function comparePopularity(left, right) {
   return (Number(right.product.sold) || 0) - (Number(left.product.sold) || 0) ||
     (Number(right.product.rating) || 0) - (Number(left.product.rating) || 0) ||
@@ -197,19 +202,44 @@ function hybridRank(products, query, queryVector, {
   categoryHint = null,
   fuzzyResults = null
 } = {}) {
-  const fuzzy = fuzzyResults || fuzzyRank(products, query, categories, fuzzyThreshold);
-  const semantic = products.map(product => ({
+  let fuzzy = fuzzyResults || fuzzyRank(products, query, categories, fuzzyThreshold);
+  const scored = products.map(product => ({
     product,
     score: cosineSimilarity(queryVector, product.searchEmbedding?.vector)
-  })).filter(item => item.score >= semanticThreshold)
+  }));
+  // Embedding modellari o'xshashlikni turli shkalada beradi: Gemini'da aloqasiz mahsulot ham ~0.5,
+  // OpenAI'da ~0.15. Shuning uchun katalog yetarli bo'lsa chegara nisbiy: mahsulot shu so'rov bo'yicha
+  // katalog o'rtachasidan aniq ajralib turishi kerak (o'rtacha + max(1.5σ, eng yuqori farqning yarmi)).
+  const valid = scored.filter(item => item.score > -1);
+  let cutoff = semanticThreshold;
+  let mean = 0;
+  if (valid.length >= MIN_RELATIVE_SAMPLE) {
+    mean = valid.reduce((sum, item) => sum + item.score, 0) / valid.length;
+    const deviation = Math.sqrt(valid.reduce((sum, item) => sum + (item.score - mean) ** 2, 0) / valid.length);
+    const top = Math.max(...valid.map(item => item.score));
+    cutoff = Math.max(semanticThreshold, mean + Math.max(1.5 * deviation, (top - mean) / 2));
+  }
+  const semantic = scored.filter(item => item.score >= cutoff)
     .sort((left, right) => right.score - left.score || comparePopularity(left, right));
+  // Semantik qatlam ishlaganda zaif harf o'xshashligi (masalan "-gich" qo'shimchasi) yolg'iz o'zi
+  // natijaga kirmaydi: u semantik tasdiqlansa yoki fuzzy moslik kuchli bo'lsa qoladi.
+  if (valid.length >= MIN_RELATIVE_SAMPLE) {
+    const semanticIds = new Set(semantic.map(item => String(item.product._id ?? item.product.id)));
+    fuzzy = fuzzy.filter(item => item.score >= STRONG_FUZZY_SCORE ||
+      semanticIds.has(String(item.product._id ?? item.product.id)));
+  }
 
   const ranked = new Map();
   const addRanked = (list, source) => list.forEach((item, index) => {
     const key = String(item.product._id ?? item.product.id);
-    const entry = ranked.get(key) || { product: item.product, fuzzyScore: 0, semanticScore: -1, rrfScore: 0 };
+    const entry = ranked.get(key) || { product: item.product, fuzzyScore: 0, semanticScore: -1, semanticConfidence: 0, rrfScore: 0 };
     if (source === "fuzzy") entry.fuzzyScore = item.score;
-    else entry.semanticScore = item.score;
+    else {
+      entry.semanticScore = item.score;
+      // Modelga bog'liq bo'lmagan ishonch: o'xshashlik katalog o'rtachasidan qanchalik yuqori (0..1)
+      const base = valid.length >= MIN_RELATIVE_SAMPLE ? mean : semanticThreshold;
+      entry.semanticConfidence = Math.max(0, (item.score - base) / (1 - base || 1));
+    }
     entry.rrfScore += 1 / (rrfConstant + index + 1);
     if (categoryHint && item.product.cat === categoryHint)
       entry.rrfScore += 0.0005;

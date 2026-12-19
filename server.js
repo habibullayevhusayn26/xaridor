@@ -2946,7 +2946,7 @@ function searchConfidence(result) {
   if (!result) return 0;
   return Math.max(
     result.fuzzyScore,
-    result.semanticScore > 0 ? (result.semanticScore - SEARCH_SEMANTIC_THRESHOLD) / (1 - SEARCH_SEMANTIC_THRESHOLD) : 0
+    result.semanticConfidence ?? (result.semanticScore > 0 ? (result.semanticScore - SEARCH_SEMANTIC_THRESHOLD) / (1 - SEARCH_SEMANTIC_THRESHOLD) : 0)
   );
 }
 async function rankProductQuery(query, allProducts, queryVector, categoryHint = null, fuzzyResults = null) {
