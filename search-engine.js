@@ -248,11 +248,18 @@ function hybridRank(products, query, queryVector, {
   addRanked(fuzzy, "fuzzy");
   addRanked(semantic, "semantic");
 
-  return [...ranked.values()].sort((left, right) =>
+  const result = [...ranked.values()].sort((left, right) =>
     right.rrfScore - left.rrfScore ||
     Math.max(right.fuzzyScore, right.semanticScore) - Math.max(left.fuzzyScore, left.semanticScore) ||
     comparePopularity(left, right)
   );
+  // Sozlash uchun semantik ballar statistikasi (qidiruv javobida faqat debug=1 bilan qaytadi)
+  Object.defineProperty(result, "stats", { enumerable: false, value: {
+    products: valid.length, mean, cutoff,
+    top: valid.length ? Math.max(...valid.map(item => item.score)) : null,
+    deviation: valid.length ? Math.sqrt(valid.reduce((sum, item) => sum + (item.score - mean) ** 2, 0) / valid.length) : null
+  } });
+  return result;
 }
 
 module.exports = {

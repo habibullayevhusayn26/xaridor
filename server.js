@@ -3040,7 +3040,12 @@ async function runProductSearch(query, { suggestionsOnly = false } = {}) {
     results: ranked.slice(0, SEARCH_RESULT_LIMIT).map(item => item.product),
     correctedQuery,
     suggestions: correctedQuery ? [correctedQuery] : suggestions,
-    semanticUnavailable
+    semanticUnavailable,
+    debug: {
+      stats: ranked.stats || null,
+      scores: ranked.slice(0, SEARCH_RESULT_LIMIT).map(item => ({ id: item.product._id, fuzzy: item.fuzzyScore,
+        semantic: item.semanticScore, confidence: item.semanticConfidence, rrf: item.rrfScore }))
+    }
   };
 }
 const productOut = p => ({ id: p._id, name: p.name, cat: p.cat, price: p.price, old: p.old, rating: p.rating,
@@ -3218,6 +3223,7 @@ app.get("/api/search", productSearchLimiter, ah(async (req, res) => {
     suggestions: result.suggestions,
     results: await publicProductListOut(result.results),
     semanticUnavailable: !!result.semanticUnavailable,
+    ...(req.query.debug === "1" && result.debug ? { debug: result.debug } : {}),
     durationMs: Math.round(performance.now() - startedAt)
   });
 }));
