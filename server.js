@@ -43,13 +43,18 @@ let telegramBotUsername = "";
 const PORT = env("PORT") || 3000;
 const GOOGLE_CLIENT_ID = env("GOOGLE_CLIENT_ID");
 const OPENAI_API_KEY = env("OPENAI_API_KEY");
-const SEARCH_EMBEDDING_MODEL = "text-embedding-3-small";
-const SEARCH_LLM_MODEL = "gpt-4o-mini";
+// AI qidiruv provayderi: GEMINI_API_KEY bo'lsa Google Gemini (bepul tarif bor), aks holda OpenAI
+const GEMINI_API_KEY = env("GEMINI_API_KEY");
+const AI_PROVIDER = GEMINI_API_KEY ? "gemini" : OPENAI_API_KEY ? "openai" : null;
+const SEARCH_EMBEDDING_MODEL = AI_PROVIDER === "gemini"
+  ? env("GEMINI_EMBEDDING_MODEL") || "gemini-embedding-001" : "text-embedding-3-small";
+const SEARCH_LLM_MODEL = AI_PROVIDER === "gemini" ? env("GEMINI_LLM_MODEL") || "gemini-3.5-flash-lite" : "gpt-4o-mini";
 const SEARCH_EMBEDDING_DIMENSIONS = 1536;
 const SEARCH_SEMANTIC_THRESHOLD = 0.25;
 const SEARCH_RESULT_LIMIT = 40;
-const SEARCH_EMBEDDING_TIMEOUT_MS = 5000;
-const SEARCH_QUERY_EMBEDDING_TIMEOUT_MS = 350;
+const SEARCH_EMBEDDING_TIMEOUT_MS = AI_PROVIDER === "gemini" ? 15000 : 5000;
+const SEARCH_QUERY_EMBEDDING_TIMEOUT_MS = AI_PROVIDER === "gemini" ? 900 : 350;
+const SEARCH_LLM_TIMEOUT_MS = AI_PROVIDER === "gemini" ? 3500 : 2000;
 const googleOAuthClient = new OAuth2Client(GOOGLE_CLIENT_ID || undefined);
 const USER_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const USER_CODE_LETTERS = USER_CODE_ALPHABET.slice(0, -8);
@@ -339,18 +344,62 @@ async function openAiRequest(pathname, body, timeoutMs) {
   }
 }
 
-async function createEmbeddings(texts, timeoutMs = SEARCH_EMBEDDING_TIMEOUT_MS) {
+async function geminiRequest(pathname, body, timeoutMs) {
+  if (!GEMINI_API_KEY) throw new Error("GEMINI_API_KEY sozlanmagan.");
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/${pathname}`, {
+      method: "POST",
+      headers: { "x-goog-api-key": GEMINI_API_KEY, "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: controller.signal
+    });
+    const payload = await response.json().catch(() => ({}));
+    if (!response.ok)
+      throw new Error(payload.error?.message || `Gemini API HTTP ${response.status}`);
+    return payload;
+  } catch (error) {
+    if (error.name === "AbortError") throw new Error(`Gemini API ${timeoutMs} ms ichida javob bermadi.`);
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+// purpose: "document" — mahsulot matni, "query" — foydalanuvchi qidiruv so'rovi
+async function createEmbeddings(texts, timeoutMs = SEARCH_EMBEDDING_TIMEOUT_MS, purpose = "document") {
   if (!texts.length) return [];
-  const response = await openAiRequest("embeddings", {
-    model: SEARCH_EMBEDDING_MODEL,
-    input: texts,
-    dimensions: SEARCH_EMBEDDING_DIMENSIONS,
-    encoding_format: "float"
-  }, timeoutMs);
-  if (!Array.isArray(response.data) || response.data.length !== texts.length)
-    throw new Error("Embedding API noto'g'ri natija qaytardi.");
-  const vectors = response.data.sort((left, right) => left.index - right.index)
-    .map(item => item.embedding);
+  let vectors;
+  if (AI_PROVIDER === "gemini") {
+    const response = await geminiRequest(`models/${SEARCH_EMBEDDING_MODEL}:batchEmbedContents`, {
+      requests: texts.map(text => ({
+        model: `models/${SEARCH_EMBEDDING_MODEL}`,
+        content: { parts: [{ text }] },
+        taskType: purpose === "query" ? "RETRIEVAL_QUERY" : "RETRIEVAL_DOCUMENT",
+        outputDimensionality: SEARCH_EMBEDDING_DIMENSIONS
+      }))
+    }, timeoutMs);
+    if (!Array.isArray(response.embeddings) || response.embeddings.length !== texts.length)
+      throw new Error("Embedding API noto'g'ri natija qaytardi.");
+    // 3072 dan kichik o'lchamdagi Gemini vektorlari normallashtirilmagan bo'ladi
+    vectors = response.embeddings.map(item => {
+      const values = Array.isArray(item?.values) ? item.values : [];
+      const norm = Math.sqrt(values.reduce((sum, value) => sum + value * value, 0)) || 1;
+      return values.map(value => value / norm);
+    });
+  } else {
+    const response = await openAiRequest("embeddings", {
+      model: SEARCH_EMBEDDING_MODEL,
+      input: texts,
+      dimensions: SEARCH_EMBEDDING_DIMENSIONS,
+      encoding_format: "float"
+    }, timeoutMs);
+    if (!Array.isArray(response.data) || response.data.length !== texts.length)
+      throw new Error("Embedding API noto'g'ri natija qaytardi.");
+    vectors = response.data.sort((left, right) => left.index - right.index)
+      .map(item => item.embedding);
+  }
   if (vectors.some(vector => !Array.isArray(vector) || vector.length !== SEARCH_EMBEDDING_DIMENSIONS ||
       vector.some(value => !Number.isFinite(value))))
     throw new Error("Embedding vektori noto'g'ri formatda.");
@@ -363,19 +412,19 @@ async function cachedQueryEmbedding(query) {
   const memoryCache = searchEmbeddingMemoryCache.get(cacheId);
   if (memoryCache) return memoryCache;
   const cached = await searchCache.findOne(
-    { _id: cacheId, expiresAt: { $gt: new Date() } },
+    { _id: cacheId, expiresAt: { $gt: new Date() }, embeddingModel: SEARCH_EMBEDDING_MODEL },
     { projection: { embedding: 1 } }
   );
   if (cached?.embedding) {
     rememberQueryEmbedding(cacheId, cached.embedding);
     return cached.embedding;
   }
-  const embedding = (await createEmbeddings([normalized], SEARCH_QUERY_EMBEDDING_TIMEOUT_MS))[0];
+  const embedding = (await createEmbeddings([normalized], SEARCH_QUERY_EMBEDDING_TIMEOUT_MS, "query"))[0];
   const now = new Date();
   await searchCache.updateOne(
     { _id: cacheId },
     {
-      $set: { normalized, embedding, updatedAt: now, expiresAt: new Date(now.getTime() + 30 * 86400000) },
+      $set: { normalized, embedding, embeddingModel: SEARCH_EMBEDDING_MODEL, updatedAt: now, expiresAt: new Date(now.getTime() + 30 * 86400000) },
       $setOnInsert: { createdAt: now }
     },
     { upsert: true }
@@ -414,7 +463,7 @@ async function attachProductEmbedding(product) {
 // Embeddingi yo'q yoki eskirgan mahsulotlarni fon rejimida indekslaydi (har 30 daqiqada, kalit bo'lsa)
 let indexingMissingEmbeddings = false;
 async function indexMissingEmbeddings() {
-  if (!OPENAI_API_KEY || indexingMissingEmbeddings || !products) return;
+  if (!AI_PROVIDER || indexingMissingEmbeddings || !products) return;
   indexingMissingEmbeddings = true;
   try {
     const list = await products.find({}, { projection: { "image.data": 0 } }).toArray();
@@ -449,27 +498,34 @@ async function correctSearchQuery(query, candidates) {
     name: product.name,
     category: CATEGORIES.find(category => category.id === product.cat)?.name || product.cat
   }));
-  const response = await openAiRequest("chat/completions", {
-    model: SEARCH_LLM_MODEL,
-    temperature: 0,
-    max_tokens: 120,
-    response_format: { type: "json_object" },
-    messages: [
-      {
-        role: "system",
-        content: "Siz onlayn do'kon qidiruv yordamchisisiz. Xato yozilgan, lotin/kirill/rus/ingliz aralash so'rovni tuzating; ma'nosini saqlang va kategoriya ID sini faqat ro'yxatdan tanlang. Mahsulot nomlaridan mos atama topilsa, undan foydalaning. Faqat JSON qaytaring: {\"query\":\"...\",\"category\":\"category-id yoki null\"}. So'rovni mahsulot nomiga moslab o'zgartirmang, agar ma'nosi aniq bo'lmasa query ni asl holiga yaqin qoldiring."
-      },
-      {
-        role: "user",
-        content: JSON.stringify({
-          query: String(query).slice(0, 100),
-          categories: CATEGORIES.map(category => ({ id: category.id, name: category.name })),
-          availableProducts: productsContext
-        })
-      }
-    ]
-  }, 2000);
-  const content = response.choices?.[0]?.message?.content;
+  const systemPrompt = "Siz onlayn do'kon qidiruv yordamchisisiz. Xato yozilgan, lotin/kirill/rus/ingliz aralash so'rovni tuzating; ma'nosini saqlang va kategoriya ID sini faqat ro'yxatdan tanlang. Mahsulot nomlaridan mos atama topilsa, undan foydalaning. Faqat JSON qaytaring: {\"query\":\"...\",\"category\":\"category-id yoki null\"}. So'rovni mahsulot nomiga moslab o'zgartirmang, agar ma'nosi aniq bo'lmasa query ni asl holiga yaqin qoldiring.";
+  const userMessage = JSON.stringify({
+    query: String(query).slice(0, 100),
+    categories: CATEGORIES.map(category => ({ id: category.id, name: category.name })),
+    availableProducts: productsContext
+  });
+  let content;
+  if (AI_PROVIDER === "gemini") {
+    const response = await geminiRequest(`models/${SEARCH_LLM_MODEL}:generateContent`, {
+      systemInstruction: { parts: [{ text: systemPrompt }] },
+      contents: [{ role: "user", parts: [{ text: userMessage }] }],
+      generationConfig: { temperature: 0, maxOutputTokens: 1024, responseMimeType: "application/json" }
+    }, SEARCH_LLM_TIMEOUT_MS);
+    const parts = response.candidates?.[0]?.content?.parts;
+    if (Array.isArray(parts)) content = parts.filter(part => !part.thought && typeof part.text === "string").map(part => part.text).join("");
+  } else {
+    const response = await openAiRequest("chat/completions", {
+      model: SEARCH_LLM_MODEL,
+      temperature: 0,
+      max_tokens: 120,
+      response_format: { type: "json_object" },
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userMessage }
+      ]
+    }, SEARCH_LLM_TIMEOUT_MS);
+    content = response.choices?.[0]?.message?.content;
+  }
   if (typeof content !== "string") throw new Error("LLM so'rovni tuzatish javobi bo'sh.");
   let result;
   try { result = JSON.parse(content); }
@@ -2922,7 +2978,7 @@ async function runProductSearch(query, { suggestionsOnly = false } = {}) {
   let correctedQuery = null;
   let suggestions = [];
   const top = ranked[0];
-  if ((!top || searchConfidence(top) < 0.42) && OPENAI_API_KEY) {
+  if ((!top || searchConfidence(top) < 0.42) && AI_PROVIDER) {
     const cacheId = searchQueryCacheId(query);
     try {
       let correction = await searchCache.findOne(
