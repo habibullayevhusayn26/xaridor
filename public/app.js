@@ -191,12 +191,18 @@ function cardHTML(p, index = 0) {
 }
 
 let shownProducts = "";
+const GRID_PAGE = 40;
+let gridLimit = GRID_PAGE;
 function renderGrid() {
   const { list } = filtered();
   // Kirish animatsiyasi faqat ro'yxat o'zgarganda, har bosishda emas
   const shown = list.map(p => p.id).join();
   $("#grid").classList.toggle("enter", shown !== shownProducts);
+  // Katta katalogda hammasi birdan chizilmaydi: avval GRID_PAGE ta, "Yana ko'rsatish" bilan davomi.
+  // Filtr, bo'lim, qidiruv yoki saralash o'zgarsa yana boshidan.
+  if (shown !== shownProducts) gridLimit = GRID_PAGE;
   shownProducts = shown;
+  const rest = list.length - gridLimit;
   const c = CATEGORIES.find(c => c.id === state.cat);
   $("#title").textContent = state.onlyFav ? "Sevimlilar" : state.q
     ? state.searchCorrectedQuery
@@ -206,7 +212,8 @@ function renderGrid() {
   const noProducts = !PRODUCTS.length;
   const hasFilters = !!(state.cat || state.q || state.onlyFav || state.min || state.max);
   $("#grid").setAttribute("aria-busy", "false");
-  $("#grid").innerHTML = list.length ? list.map(cardHTML).join("") :
+  $("#grid").innerHTML = list.length ? list.slice(0, gridLimit).map(cardHTML).join("") +
+    (rest > 0 ? `<div class="grid-more"><button class="btn line" data-grid-more>Yana ko'rsatish <small>(${rest} ta qoldi)</small></button></div>` : "") :
     state.q && state.searchLoading
       ? `<div class="empty">${ic("search", 38)}<b>Qidirilmoqda...</b></div>`
       : state.q && !state.searchError
@@ -997,6 +1004,7 @@ document.addEventListener("click", e => {
   }
   if (t.id === "confirmLogout") { logout(); closeAll(); return toast("Chiqildi"); }
   if (t.id === "cancelLogout") return openAccount();
+  if (g("data-grid-more")) { gridLimit += GRID_PAGE; renderGrid(); return; }
   if (g("data-clear-filters")) {
     state.cat = null; state.q = ""; state.onlyFav = false; state.min = 0; state.max = 0; state.sort = "mix";
     $("#q").value = ""; $("#pmin").value = ""; $("#pmax").value = ""; $("#sort").value = "mix";

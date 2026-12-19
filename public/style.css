@@ -136,6 +136,8 @@ a{color:var(--brand);text-underline-offset:3px}
 .empty>.ic{width:72px;height:72px;padding:20px;border-radius:24px;background:var(--brand-soft);color:var(--brand)}
 .empty b{font-size:var(--text-lg);font-weight:800;letter-spacing:-.02em;color:var(--ink)}
 .empty .btn{margin-top:6px}
+.grid-more{grid-column:1/-1;display:flex;justify-content:center;padding:8px 0 4px}
+.grid-more small{opacity:.65;font-weight:600;margin-left:4px}
 .card{display:flex;flex-direction:column;min-width:0}
 .grid.enter .card{animation:rise .55s var(--ease) both;animation-delay:calc(min(var(--i),14)*35ms)}
 .pic{position:relative;display:grid;place-items:center;aspect-ratio:4/5;overflow:hidden;isolation:isolate;border-radius:20px;background:var(--soft);color:var(--brand);cursor:pointer}

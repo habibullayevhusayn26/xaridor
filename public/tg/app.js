@@ -227,6 +227,9 @@ function addToCart(id, q) {
 // Bosh sahifada mahsulotlar har ochilishda boshqa tartibda; ilova ichida bo'lim almashganda tartib barqaror
 const mixRank = new Map();
 const randomRank = id => { if (!mixRank.has(id)) mixRank.set(id, Math.random()); return mixRank.get(id); };
+// Katta katalogda bosh sahifa bo'laklab chiziladi; bo'lim almashganda yana boshidan
+const HOME_PAGE = 30;
+let homeLimit = HOME_PAGE;
 function renderHome() {
   const view = $("#view");
   const name = state.user?.name?.split(" ")[0] || tg?.initDataUnsafe?.user?.first_name || "";
@@ -254,13 +257,23 @@ function renderHome() {
       ${state.categories.filter(c => state.products.some(p => p.cat === c.id)).map(c =>
         `<button class="chip glass tap ${state.category === c.id ? "on" : ""}" data-cat="${esc(c.id)}">${ic(c.icon, 17)}${esc(c.name)}</button>`).join("")}
     </div>
-    <div class="section-title"><h2>${state.category === "all" ? "Mashhur" : esc(categoryName(state.category))}</h2><span>${list.length} ta</span></div>
-    ${list.length ? `<div class="grid">${list.map(productCard).join("")}</div>`
+    <div class="section-title"><h2>${state.category === "all" ? "Barcha mahsulotlar" : esc(categoryName(state.category))}</h2><span>${list.length} ta</span></div>
+    ${list.length ? `<div class="grid">${list.slice(0, homeLimit).map(productCard).join("")}</div>${list.length > homeLimit
+      ? `<button class="home-more glass tap" id="homeMore">Yana ko'rsatish <span>${list.length - homeLimit} ta qoldi</span></button>` : ""}`
       : state.products.length ? `<div class="empty"><p>Bu bo'limda hozircha mahsulot yo'q.</p></div>`
       : `<div class="grid">${Array.from({ length: 6 }, () => `<div class="skeleton" style="height:236px"></div>`).join("")}</div>`}`;
   $("#goSearch").onclick = () => switchTab("search");
+  const more = $("#homeMore", view);
+  if (more) more.onclick = () => {
+    const y = scrollY;
+    homeLimit += HOME_PAGE;
+    haptic("light");
+    renderHome();
+    scrollTo(0, y);
+  };
   $$("[data-cat]", view).forEach(chip => chip.onclick = () => {
     state.category = chip.dataset.cat;
+    homeLimit = HOME_PAGE;
     haptic("select");
     renderHome();
     $(".section-title", view)?.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -268,6 +281,7 @@ function renderHome() {
   $$("[data-slide-cat]", view).forEach(slide => slide.onclick = () => {
     if (!slide.dataset.slideCat) return;
     state.category = slide.dataset.slideCat;
+    homeLimit = HOME_PAGE;
     haptic("light");
     renderHome();
   });

@@ -112,6 +112,8 @@ html[data-theme="dark"] .ambient i:nth-child(3){background:#4A0A1E}
 .section-title{display:flex;align-items:baseline;justify-content:space-between;margin:6px 4px 12px}
 .section-title h2{font-size:22px;font-weight:800;letter-spacing:-.03em}
 .section-title span{font-size:15px;color:var(--sub)}
+.home-more{display:flex;align-items:center;justify-content:center;gap:8px;width:100%;margin:16px 0 6px;padding:14px 18px;border-radius:18px;font-size:16px;font-weight:700;color:var(--text)}
+.home-more span{font-size:14px;font-weight:600;color:var(--sub)}
 
 /* ---- yetkazish banneri ---- */
 .promo-strip{display:flex;align-items:center;gap:12px;padding:14px 16px;border-radius:var(--r-lg);margin-bottom:20px}
