@@ -885,4 +885,18 @@ async function boot() {
     String(tg.initDataUnsafe?.start_param || "").match(/^p_?(\d+)$/)?.[1];
   if (startProduct && productById(startProduct)) openProduct(Number(startProduct));
 }
+
+// Mahsulot rasmi yuklanmay qolsa (server band bo'lgan paytda), bir necha marta qayta so'raladi
+document.addEventListener("error", event => {
+  const img = event.target;
+  if (!(img instanceof HTMLImageElement) || !/\/api\/(?:products|slides)\/[^/]+\/image/.test(img.src)) return;
+  const tries = Number(img.dataset.retry || 0);
+  if (tries >= 4) return;
+  img.dataset.retry = tries + 1;
+  setTimeout(() => {
+    const url = new URL(img.src);
+    url.searchParams.set("r", tries + 1);
+    img.src = url.pathname + url.search;
+  }, 1500 * (tries + 1) + Math.random() * 1000);
+}, true);
 boot();

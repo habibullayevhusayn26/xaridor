@@ -668,8 +668,22 @@ function rememberImage(key, entry) {
     imageCacheBytes -= old.body.length;
   }
 }
+// Bazadan bir vaqtda o'qiladigan rasmlar soni cheklanadi: sahifa yuzlab rasmni birdan so'rasa,
+// xotira (Render bepul tarifida 512 MB) to'lib server qayta ishga tushmasin — qolganlari navbatda kutadi.
+const IMAGE_LOAD_CONCURRENCY = 6;
+let imageLoadsActive = 0;
+const imageLoadQueue = [];
+async function withImageSlot(task) {
+  if (imageLoadsActive >= IMAGE_LOAD_CONCURRENCY) await new Promise(resolve => imageLoadQueue.push(resolve));
+  imageLoadsActive++;
+  try { return await task(); }
+  finally {
+    imageLoadsActive--;
+    imageLoadQueue.shift()?.();
+  }
+}
 async function loadImage(collection, kind, id) {
-  const doc = await collection.findOne({ _id: id }, { projection: { image: 1 } });
+  const doc = await withImageSlot(() => collection.findOne({ _id: id }, { projection: { image: 1 } }));
   if (!doc?.image?.data) return null;
   const { contentType, data } = doc.image;
   const v = doc.image.v || imageVersion(data);
