@@ -400,15 +400,48 @@ async function attachProductEmbedding(product) {
   let vector;
   try { [vector] = await createEmbeddings([text]); }
   catch (error) {
-    const unavailable = new Error("AI qidiruv indeksi yangilanmadi. Mahsulot o'zgarishi saqlanmadi.");
-    unavailable.statusCode = 503;
-    unavailable.cause = error;
-    throw unavailable;
+    // OpenAI ishlamasa ham mahsulot saqlanadi: qidiruv uni fuzzy qatlam orqali topadi,
+    // embedding esa indexMissingEmbeddings() orqali API qayta ishlaganda yoziladi.
+    console.warn(`Mahsulot embeddingi keyinroq yoziladi (${product.name}):`, error.message);
+    return { ...product, searchEmbedding: null };
   }
   return {
     ...product,
     searchEmbedding: { model: SEARCH_EMBEDDING_MODEL, hash, vector, updatedAt: new Date() }
   };
+}
+
+// Embeddingi yo'q yoki eskirgan mahsulotlarni fon rejimida indekslaydi (har 30 daqiqada, kalit bo'lsa)
+let indexingMissingEmbeddings = false;
+async function indexMissingEmbeddings() {
+  if (!OPENAI_API_KEY || indexingMissingEmbeddings || !products) return;
+  indexingMissingEmbeddings = true;
+  try {
+    const list = await products.find({}, { projection: { "image.data": 0 } }).toArray();
+    const pending = [];
+    for (const product of list) {
+      const text = productSearchText(product, CATEGORIES);
+      const hash = hashSearchText(`${SEARCH_EMBEDDING_MODEL}\0${text}`);
+      if (product.searchEmbedding?.hash === hash && product.searchEmbedding?.model === SEARCH_EMBEDDING_MODEL &&
+          product.searchEmbedding?.vector?.length === SEARCH_EMBEDDING_DIMENSIONS) continue;
+      pending.push({ id: product._id, text, hash });
+    }
+    for (let start = 0; start < pending.length; start += 50) {
+      const batch = pending.slice(start, start + 50);
+      const vectors = await createEmbeddings(batch.map(item => item.text));
+      await Promise.all(batch.map((item, index) => products.updateOne({ _id: item.id }, {
+        $set: { searchEmbedding: { model: SEARCH_EMBEDDING_MODEL, hash: item.hash, vector: vectors[index], updatedAt: new Date() } }
+      })));
+    }
+    if (pending.length) {
+      clearActiveProductsCache();
+      console.log(`AI qidiruv indeksi: ${pending.length} ta mahsulot indekslandi.`);
+    }
+  } catch (error) {
+    console.warn("AI qidiruv indeksini to'ldirish keyinga qoldirildi:", error.message);
+  } finally {
+    indexingMissingEmbeddings = false;
+  }
 }
 
 async function correctSearchQuery(query, candidates) {
@@ -4226,6 +4259,9 @@ async function main() {
   setInterval(flushTelegram, 60 * 1000).unref();
   flushSellerApplications();
   setInterval(flushSellerApplications, 60 * 1000).unref();
+  // 6) AI qidiruv indeksi yo'q mahsulotlarni (OpenAI vaqtincha ishlamagan paytda qo'shilganlar) to'ldirish
+  setTimeout(indexMissingEmbeddings, 20 * 1000).unref();
+  setInterval(indexMissingEmbeddings, 30 * 60 * 1000).unref();
   telegramReady.then(() => {
     retryTelegramTask("Bot profilini yangilab bo'lmadi", syncTelegramProfile);
     retryTelegramTask("Bot emojilari yuklanmadi, hozircha oddiy emojilar ishlatiladi", syncTelegramEmoji);
