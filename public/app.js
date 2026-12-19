@@ -59,8 +59,11 @@ const state = {
   user: store.get("user", null), promo: store.get("promo", ""), promoInfo: null,
   seller: null, unreadMessages: 0, cat: null, q: "", searchResults: [], searchCorrectedQuery: null,
   searchSuggestions: [], searchLoading: false, searchError: null,
-  onlyFav: false, min: 0, max: 0, sort: "pop"
+  onlyFav: false, min: 0, max: 0, sort: "mix"
 };
+// Bosh sahifada mahsulotlar har ochilishda boshqa tartibda chiqadi; sahifa ichida tartib barqaror qoladi
+const mixRank = new Map();
+const randomRank = id => { if (!mixRank.has(id)) mixRank.set(id, Math.random()); return mixRank.get(id); };
 let checkoutMap = null;
 let leafletLoad = null;
 const byId = id => PRODUCTS.find(p => p.id === id);
@@ -119,6 +122,7 @@ function filtered() {
     return true;
   });
   const s = {
+    mix: (a, b) => (b.stock > 0) - (a.stock > 0) || randomRank(a.id) - randomRank(b.id),
     pop: (a, b) => b.sold - a.sold, cheap: (a, b) => a.price - b.price, exp: (a, b) => b.price - a.price,
     rate: (a, b) => b.rating - a.rating, disc: (a, b) => disc(b) - disc(a)
   }[state.sort];
@@ -994,8 +998,8 @@ document.addEventListener("click", e => {
   if (t.id === "confirmLogout") { logout(); closeAll(); return toast("Chiqildi"); }
   if (t.id === "cancelLogout") return openAccount();
   if (g("data-clear-filters")) {
-    state.cat = null; state.q = ""; state.onlyFav = false; state.min = 0; state.max = 0; state.sort = "pop";
-    $("#q").value = ""; $("#pmin").value = ""; $("#pmax").value = ""; $("#sort").value = "pop";
+    state.cat = null; state.q = ""; state.onlyFav = false; state.min = 0; state.max = 0; state.sort = "mix";
+    $("#q").value = ""; $("#pmin").value = ""; $("#pmax").value = ""; $("#sort").value = "mix";
     renderGrid(); return;
   }
   if (!t.closest(".search")) $("#suggest").hidden = true;

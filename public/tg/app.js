@@ -224,13 +224,16 @@ function addToCart(id, q) {
   saveCart();
   toast("Savatga qo'shildi", "success");
 }
+// Bosh sahifada mahsulotlar har ochilishda boshqa tartibda; ilova ichida bo'lim almashganda tartib barqaror
+const mixRank = new Map();
+const randomRank = id => { if (!mixRank.has(id)) mixRank.set(id, Math.random()); return mixRank.get(id); };
 function renderHome() {
   const view = $("#view");
   const name = state.user?.name?.split(" ")[0] || tg?.initDataUnsafe?.user?.first_name || "";
   const photo = tg?.initDataUnsafe?.user?.photo_url;
   const list = state.products
     .filter(p => state.category === "all" || p.cat === state.category)
-    .sort((a, b) => (b.stock > 0) - (a.stock > 0) || b.sold - a.sold);
+    .sort((a, b) => (b.stock > 0) - (a.stock > 0) || randomRank(a.id) - randomRank(b.id));
   view.innerHTML = compactBar("Xaridor") + `
     <header class="head">
       <div><span class="kicker">${name ? `Salom, ${esc(name)}` : "Onlayn bozor"}</span><h1>Xaridor</h1></div>
